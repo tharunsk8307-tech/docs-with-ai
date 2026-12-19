@@ -1,0 +1,369 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private user account profile, role, plan, and workspace preferences.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 254 },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "photoURL": { "type": "string", "maxLength": 1000 },
+        "role": { "type": "string", "enum": ["user", "student", "teacher", "admin"] },
+        "plan": { "type": "string", "enum": ["free", "pro", "business", "enterprise"] },
+        "preferredLanguage": { "type": "string", "enum": ["en", "ta", "bilingual"] },
+        "preferredModel": { "type": "string", "maxLength": 64 },
+        "theme": { "type": "string", "enum": ["light", "dark"] },
+        "bio": { "type": "string", "maxLength": 600 },
+        "organization": { "type": "string", "maxLength": 120 },
+        "jobTitle": { "type": "string", "maxLength": 100 },
+        "studyFocus": { "type": "string", "maxLength": 160 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "displayName", "role", "plan", "preferredLanguage", "preferredModel", "theme", "createdAt", "updatedAt"]
+    },
+    "DocumentRecord": {
+      "title": "DocumentRecord",
+      "description": "Uploaded document metadata, folder, tags, sharing, and extracted text preview.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "fileName": { "type": "string", "minLength": 1, "maxLength": 260 },
+        "mimeType": { "type": "string", "maxLength": 120 },
+        "sizeBytes": { "type": "integer" },
+        "pageCount": { "type": "integer" },
+        "folder": { "type": "string", "maxLength": 100 },
+        "tags": { "type": "array" },
+        "language": { "type": "string", "enum": ["en", "ta", "bilingual", "other"] },
+        "isFavorite": { "type": "boolean" },
+        "isArchived": { "type": "boolean" },
+        "isTrashed": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["processing", "ready", "error"] },
+        "summary": { "type": "string", "maxLength": 12000 },
+        "extractedText": { "type": "string", "maxLength": 150000 },
+        "wordCount": { "type": "integer" },
+        "sharedWithEmails": { "type": "array" },
+        "version": { "type": "integer" },
+        "checksum": { "type": "string", "maxLength": 128 },
+        "ocrApplied": { "type": "boolean" },
+        "classification": { "type": "string", "maxLength": 80 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "title", "fileName", "mimeType", "sizeBytes", "pageCount", "folder", "tags", "language", "isFavorite", "isArchived", "isTrashed", "status", "summary", "extractedText", "wordCount", "sharedWithEmails", "version", "checksum", "ocrApplied", "classification", "createdAt", "updatedAt"]
+    },
+    "DocumentChunk": {
+      "title": "DocumentChunk",
+      "description": "Semantic chunk for hybrid RAG retrieval and citation page references.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "documentId": { "type": "string", "maxLength": 128 },
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "pageNumber": { "type": "integer" },
+        "chunkIndex": { "type": "integer" },
+        "content": { "type": "string", "maxLength": 5000 },
+        "tokenEstimate": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "documentId", "ownerId", "pageNumber", "chunkIndex", "content", "tokenEstimate", "createdAt"]
+    },
+    "DocumentComment": {
+      "title": "DocumentComment",
+      "description": "Collaborative comment or page annotation on a document.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "documentId": { "type": "string", "maxLength": 128 },
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "authorId": { "type": "string", "maxLength": 128 },
+        "authorName": { "type": "string", "maxLength": 120 },
+        "pageNumber": { "type": "integer" },
+        "content": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "resolved": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "documentId", "ownerId", "authorId", "authorName", "pageNumber", "content", "resolved", "createdAt", "updatedAt"]
+    },
+    "Conversation": {
+      "title": "Conversation",
+      "description": "AI document chat session spanning one or multiple documents.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "documentIds": { "type": "array" },
+        "documentTitles": { "type": "array" },
+        "mode": { "type": "string", "enum": ["single", "multi", "workspace", "tutor", "voice"] },
+        "model": { "type": "string", "maxLength": 64 },
+        "language": { "type": "string", "enum": ["en", "ta", "bilingual"] },
+        "messageCount": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "title", "documentIds", "documentTitles", "mode", "model", "language", "messageCount", "createdAt", "updatedAt"]
+    },
+    "ChatMessage": {
+      "title": "ChatMessage",
+      "description": "Single message inside an AI chat conversation with optional citations.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "conversationId": { "type": "string", "maxLength": 128 },
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "role": { "type": "string", "enum": ["user", "assistant"] },
+        "content": { "type": "string", "maxLength": 25000 },
+        "model": { "type": "string", "maxLength": 64 },
+        "tokensUsed": { "type": "integer" },
+        "citations": { "type": "array" },
+        "feedback": { "type": "string", "enum": ["up", "down", "none"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "conversationId", "ownerId", "role", "content", "model", "tokensUsed", "citations", "feedback", "createdAt"]
+    },
+    "StudyNote": {
+      "title": "StudyNote",
+      "description": "Saved AI notes, summaries, outlines, definitions, and exam prep guides.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "documentId": { "type": "string", "maxLength": 128 },
+        "documentTitle": { "type": "string", "maxLength": 240 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 220 },
+        "content": { "type": "string", "maxLength": 30000 },
+        "category": { "type": "string", "enum": ["summary", "notes", "outline", "definitions", "exam_prep"] },
+        "tags": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "documentId", "documentTitle", "title", "content", "category", "tags", "createdAt", "updatedAt"]
+    },
+    "QuizRecord": {
+      "title": "QuizRecord",
+      "description": "Generated quiz with questions, grading state, and score.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "documentId": { "type": "string", "maxLength": 128 },
+        "documentTitle": { "type": "string", "maxLength": 240 },
+        "title": { "type": "string", "maxLength": 220 },
+        "difficulty": { "type": "string", "enum": ["easy", "medium", "hard"] },
+        "questionCount": { "type": "integer" },
+        "questions": { "type": "array" },
+        "score": { "type": "number" },
+        "completed": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "documentId", "documentTitle", "title", "difficulty", "questionCount", "questions", "score", "completed", "createdAt", "updatedAt"]
+    },
+    "FlashcardDeck": {
+      "title": "FlashcardDeck",
+      "description": "Spaced-repetition flashcard deck generated from documents.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "documentId": { "type": "string", "maxLength": 128 },
+        "documentTitle": { "type": "string", "maxLength": 240 },
+        "title": { "type": "string", "maxLength": 220 },
+        "cards": { "type": "array" },
+        "masteredCount": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "documentId", "documentTitle", "title", "cards", "masteredCount", "createdAt", "updatedAt"]
+    },
+    "MindMapRecord": {
+      "title": "MindMapRecord",
+      "description": "Extracted knowledge graph, entity relationships, and timeline.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "documentId": { "type": "string", "maxLength": 128 },
+        "documentTitle": { "type": "string", "maxLength": 240 },
+        "title": { "type": "string", "maxLength": 220 },
+        "nodes": { "type": "array" },
+        "edges": { "type": "array" },
+        "timeline": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "documentId", "documentTitle", "title", "nodes", "edges", "timeline", "createdAt", "updatedAt"]
+    },
+    "ComparisonRecord": {
+      "title": "ComparisonRecord",
+      "description": "Saved document comparison report with similarity score and differences.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "docAId": { "type": "string", "maxLength": 128 },
+        "docATitle": { "type": "string", "maxLength": 240 },
+        "docBId": { "type": "string", "maxLength": 128 },
+        "docBTitle": { "type": "string", "maxLength": 240 },
+        "similarityScore": { "type": "number" },
+        "summary": { "type": "string", "maxLength": 15000 },
+        "differences": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "docAId", "docATitle", "docBId", "docBTitle", "similarityScore", "summary", "differences", "createdAt"]
+    },
+    "NotificationItem": {
+      "title": "NotificationItem",
+      "description": "In-app notification record for a user.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "maxLength": 160 },
+        "message": { "type": "string", "maxLength": 600 },
+        "type": { "type": "string", "enum": ["upload", "processing", "share", "quiz", "system", "comment"] },
+        "isRead": { "type": "boolean" },
+        "link": { "type": "string", "maxLength": 240 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "userId", "title", "message", "type", "isRead", "link", "createdAt"]
+    },
+    "InvitationItem": {
+      "title": "InvitationItem",
+      "description": "Workspace collaboration invitation.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "inviterId": { "type": "string", "maxLength": 128 },
+        "inviterName": { "type": "string", "maxLength": 120 },
+        "inviteeEmail": { "type": "string", "format": "email", "maxLength": 254 },
+        "role": { "type": "string", "enum": ["viewer", "editor", "admin"] },
+        "workspaceName": { "type": "string", "maxLength": 120 },
+        "status": { "type": "string", "enum": ["pending", "accepted", "revoked"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "inviterId", "inviterName", "inviteeEmail", "role", "workspaceName", "status", "createdAt", "updatedAt"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Immutable activity and security audit event.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "action": { "type": "string", "maxLength": 100 },
+        "resourceType": { "type": "string", "maxLength": 64 },
+        "resourceId": { "type": "string", "maxLength": 128 },
+        "details": { "type": "string", "maxLength": 1000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "userId", "action", "resourceType", "resourceId", "details", "createdAt"]
+    },
+    "UsageRecord": {
+      "title": "UsageRecord",
+      "description": "AI feature usage record for analytics and quota tracking.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "feature": { "type": "string", "enum": ["chat", "summary", "quiz", "tutor", "flashcards", "mindmap", "ocr", "compare", "voice", "rag"] },
+        "model": { "type": "string", "maxLength": 64 },
+        "tokensEstimated": { "type": "integer" },
+        "latencyMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "userId", "feature", "model", "tokensEstimated", "latencyMs", "createdAt"]
+    },
+    "Announcement": {
+      "title": "Announcement",
+      "description": "Global platform announcement managed by administrators.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "authorId": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "maxLength": 160 },
+        "message": { "type": "string", "maxLength": 1000 },
+        "severity": { "type": "string", "enum": ["info", "warning"] },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "authorId", "title", "message", "severity", "active", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user account profiles and preferences."
+    },
+    "/admins/{userId}": {
+      "schema": "object",
+      "description": "Trusted administrator UID allowlist."
+    },
+    "/documents/{docId}": {
+      "schema": { "$ref": "#/entities/DocumentRecord" },
+      "description": "User documents and shared team documents."
+    },
+    "/documents/{docId}/chunks/{chunkId}": {
+      "schema": { "$ref": "#/entities/DocumentChunk" },
+      "description": "Chunked text passages for hybrid RAG search and citations."
+    },
+    "/documents/{docId}/comments/{commentId}": {
+      "schema": { "$ref": "#/entities/DocumentComment" },
+      "description": "Collaborative comments and page annotations on documents."
+    },
+    "/conversations/{convId}": {
+      "schema": { "$ref": "#/entities/Conversation" },
+      "description": "AI document chat sessions."
+    },
+    "/conversations/{convId}/messages/{msgId}": {
+      "schema": { "$ref": "#/entities/ChatMessage" },
+      "description": "Messages inside an AI chat session."
+    },
+    "/notes/{noteId}": {
+      "schema": { "$ref": "#/entities/StudyNote" },
+      "description": "Saved AI summaries, study notes, outlines, and exam guides."
+    },
+    "/quizzes/{quizId}": {
+      "schema": { "$ref": "#/entities/QuizRecord" },
+      "description": "Generated quizzes and user attempts."
+    },
+    "/flashcards/{deckId}": {
+      "schema": { "$ref": "#/entities/FlashcardDeck" },
+      "description": "Spaced repetition flashcard decks."
+    },
+    "/mindmaps/{mapId}": {
+      "schema": { "$ref": "#/entities/MindMapRecord" },
+      "description": "Extracted knowledge graphs, mind maps, and timelines."
+    },
+    "/comparisons/{compId}": {
+      "schema": { "$ref": "#/entities/ComparisonRecord" },
+      "description": "Saved document comparison reports."
+    },
+    "/notifications/{notifId}": {
+      "schema": { "$ref": "#/entities/NotificationItem" },
+      "description": "User in-app notifications."
+    },
+    "/invitations/{invId}": {
+      "schema": { "$ref": "#/entities/InvitationItem" },
+      "description": "Team workspace invitations."
+    },
+    "/auditLogs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Immutable activity and security audit logs."
+    },
+    "/usageRecords/{usageId}": {
+      "schema": { "$ref": "#/entities/UsageRecord" },
+      "description": "AI feature usage telemetry for personal and admin analytics."
+    },
+    "/announcements/{annId}": {
+      "schema": { "$ref": "#/entities/Announcement" },
+      "description": "Admin-managed system announcements."
+    }
+  }
+}

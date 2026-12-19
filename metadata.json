@@ -1,0 +1,6 @@
+{
+  "name": "DocuMind AI",
+  "description": "Enterprise AI-powered document intelligence platform with Google Sign-In, RAG chat with citations, summarization, AI tutor, quizzes, flashcards, mind maps, document comparison, multilingual Tamil/English OCR, voice assistant, team collaboration, analytics, and admin portal.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
