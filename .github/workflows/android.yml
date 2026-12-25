@@ -1,4 +1,6 @@
-name: Build DocsMind AI APK
+git add .github/workflows/android.yml
+git commit -m "fix: configure Android SDK packages"
+git push origin mainname: Build DocsMind AI APK
 
 on:
   push:
@@ -38,6 +40,11 @@ jobs:
 
       - name: Setup Android SDK
         uses: android-actions/setup-android@v3
+        with:
+          packages: |
+            platform-tools
+            platforms;android-35
+            build-tools;35.0.0
 
       - name: Setup Gradle 8.9
         uses: gradle/actions/setup-gradle@v4
