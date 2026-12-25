@@ -1,6 +1,4 @@
-git add .github/workflows/android.yml
-git commit -m "fix: configure Android SDK packages"
-git push origin mainname: Build DocsMind AI APK
+name: Build DocsMind AI APK
 
 on:
   push:
