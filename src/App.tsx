@@ -9,6 +9,7 @@ import { AuthPage } from './pages/AuthPage';
 import { DashboardPage } from './pages/DashboardPage';
 import { DocumentsPage } from './pages/DocumentsPage';
 import { DocumentDetailPage } from './pages/DocumentDetailPage';
+import { GoogleDrivePage } from './pages/GoogleDrivePage';
 import { ChatPage } from './pages/ChatPage';
 import { AiTutorPage } from './pages/AiTutorPage';
 import { QuizPage } from './pages/QuizPage';
@@ -52,10 +53,13 @@ function AppRoutes() {
     <Routes>
       <Route path="/login" element={<PublicOnly><AuthPage mode="login" /></PublicOnly>} />
       <Route path="/register" element={<PublicOnly><AuthPage mode="register" /></PublicOnly>} />
+      <Route path="/forgot-password" element={<PublicOnly><AuthPage mode="forgot" /></PublicOnly>} />
+      <Route path="/forget-password" element={<Navigate to="/forgot-password" replace />} />
 
       <Route path="/dashboard" element={<Protected><DashboardPage /></Protected>} />
       <Route path="/documents" element={<Protected><DocumentsPage /></Protected>} />
       <Route path="/documents/:id" element={<Protected><DocumentDetailPage /></Protected>} />
+      <Route path="/google-drive" element={<Protected><GoogleDrivePage /></Protected>} />
       <Route path="/chat" element={<Protected><ChatPage /></Protected>} />
       <Route path="/chat/:id" element={<Protected><ChatPage /></Protected>} />
       <Route path="/ai-tutor" element={<Protected><AiTutorPage /></Protected>} />

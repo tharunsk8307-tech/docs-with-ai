@@ -13,6 +13,7 @@ import {
   Loader2,
   ScanText,
   X,
+  HardDrive,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../components/Toast';
@@ -211,14 +212,24 @@ export function DocumentsPage() {
             Upload PDF, DOCX, XLSX, CSV, TXT, MD, HTML, PNG, or JPG files with automatic Tamil & English OCR.
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => setShowUploadPanel((v) => !v)}
-          className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-slate-900 dark:bg-blue-600 text-white text-sm font-medium hover:opacity-90 whitespace-nowrap shrink-0 self-start sm:self-auto"
-        >
-          {showUploadPanel ? <X className="w-4 h-4" /> : <Upload className="w-4 h-4" />}
-          {showUploadPanel ? 'Close uploader' : 'Add documents'}
-        </button>
+        <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+          <button
+            type="button"
+            onClick={() => navigate('/google-drive')}
+            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 text-sm font-medium hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap shrink-0"
+          >
+            <HardDrive className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+            Google Drive
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowUploadPanel((v) => !v)}
+            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-slate-900 dark:bg-blue-600 text-white text-sm font-medium hover:opacity-90 whitespace-nowrap shrink-0"
+          >
+            {showUploadPanel ? <X className="w-4 h-4" /> : <Upload className="w-4 h-4" />}
+            {showUploadPanel ? 'Close uploader' : 'Add documents'}
+          </button>
+        </div>
       </div>
 
       {/* Upload Dropzone Panel */}

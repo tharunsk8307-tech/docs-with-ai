@@ -39,11 +39,16 @@ service cloud.firestore {
     }
 
     // 3. Entity Validation Blueprints (called on BOTH create and update)
+    function isValidUsername(name) {
+      return name is string && name.size() >= 3 && name.size() <= 30 && name.matches('^[a-z0-9_\\-]+$');
+    }
+
     function isValidUserProfile(data, userId) {
       return data.keys().hasAll(['uid', 'email', 'displayName', 'role', 'plan', 'preferredLanguage', 'preferredModel', 'theme', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['uid', 'email', 'displayName', 'photoURL', 'role', 'plan', 'preferredLanguage', 'preferredModel', 'theme', 'bio', 'organization', 'jobTitle', 'studyFocus', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'username', 'displayName', 'photoURL', 'role', 'plan', 'preferredLanguage', 'preferredModel', 'theme', 'bio', 'organization', 'jobTitle', 'studyFocus', 'createdAt', 'updatedAt'])
         && data.uid == userId && isValidId(data.uid)
         && isBoundedString(data.email, 254) && data.email.size() >= 3
+        && (!('username' in data) || isValidUsername(data.username))
         && isBoundedString(data.displayName, 120)
         && (!('photoURL' in data) || isBoundedString(data.photoURL, 1000))
         && (!('bio' in data) || isBoundedString(data.bio, 600))
@@ -54,7 +59,7 @@ service cloud.firestore {
         && data.plan in ['free', 'pro', 'business', 'enterprise']
         && data.preferredLanguage in ['en', 'ta', 'bilingual']
         && isBoundedString(data.preferredModel, 64)
-        && data.theme in ['light', "dark"]
+        && data.theme in ['light', 'dark']
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -296,14 +301,14 @@ service cloud.firestore {
     match /users/{userId} {
       allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
       allow list: if isAdmin();
-      allow create: if isVerified() && isValidId(userId) && isOwner(userId)
+      allow create: if isSignedIn() && isValidId(userId) && isOwner(userId)
         && isValidUserProfile(incoming(), userId)
         && incoming().email == request.auth.token.email
         && incoming().role == 'user'
         && incoming().plan == 'free'
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
-      allow update: if isVerified() && isValidId(userId) && isValidUserProfile(incoming(), userId)
+      allow update: if isSignedIn() && isValidId(userId) && isValidUserProfile(incoming(), userId)
         && incoming().uid == existing().uid
         && incoming().email == existing().email
         && incoming().createdAt == existing().createdAt
@@ -312,7 +317,24 @@ service cloud.firestore {
           isAdmin() ||
           (isOwner(userId) && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'preferredLanguage', 'preferredModel', 'theme', 'bio', 'organization', 'jobTitle', 'studyFocus', 'updatedAt']))
         );
-      allow delete: if isVerified() && isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow delete: if isSignedIn() && isValidId(userId) && (isOwner(userId) || isAdmin());
+    }
+
+    // Username reservation lookup for username-based sign-in and password reset.
+    // Listing is strictly disabled to prevent account enumeration.
+    match /usernames/{username} {
+      allow get: if isValidUsername(username);
+      allow list: if false;
+      allow create: if isSignedIn() && isValidUsername(username)
+        && incoming().keys().hasAll(['username', 'email', 'uid', 'createdAt'])
+        && incoming().keys().hasOnly(['username', 'email', 'uid', 'createdAt'])
+        && incoming().username == username
+        && incoming().uid == request.auth.uid
+        && incoming().email == request.auth.token.email
+        && isBoundedString(incoming().email, 254)
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isSignedIn() && isValidUsername(username) && (existing().uid == request.auth.uid || isAdmin());
     }
 
     match /admins/{userId} {

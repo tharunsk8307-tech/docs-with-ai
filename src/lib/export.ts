@@ -1,4 +1,11 @@
+import './nativeBridge';
+
 export function downloadFile(content: string, fileName: string, mimeType = 'text/plain;charset=utf-8'): void {
+  if (typeof window !== 'undefined' && window.DocsMindDownloads?.saveTextFile) {
+    window.DocsMindDownloads.saveTextFile(content, fileName, mimeType);
+    return;
+  }
+
   const blob = new Blob([content], { type: mimeType });
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement('a');

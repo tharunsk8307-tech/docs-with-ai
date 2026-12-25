@@ -1072,11 +1072,35 @@ async function startServer() {
     });
     app.use(vite.middlewares);
   } else {
-    const distPath = path.resolve(process.cwd(), 'dist');
+    const serverDir = import.meta.dirname ?? process.cwd();
+    const distPath = fs.existsSync(path.resolve(serverDir, 'dist'))
+      ? path.resolve(serverDir, 'dist')
+      : path.resolve(process.cwd(), 'dist');
+
     if (fs.existsSync(distPath)) {
       app.use(express.static(distPath));
-      app.get('*', (_req, res) => {
+      app.get('*', (req, res) => {
+        if (req.path.startsWith('/api/')) {
+          res.status(404).json({ error: 'API route not found.' });
+          return;
+        }
+        if (req.path.startsWith('/assets/') || req.path.startsWith('/src/')) {
+          res.status(404).type('text/plain').send('Asset not found');
+          return;
+        }
         res.sendFile(path.join(distPath, 'index.html'));
+      });
+    } else {
+      console.error(`Production build directory not found at ${distPath}. Run "npm run build" first.`);
+      app.get('*', (req, res) => {
+        if (req.path.startsWith('/api/')) {
+          res.status(404).json({ error: 'API route not found.' });
+          return;
+        }
+        res
+          .status(503)
+          .type('text/html')
+          .send('<h1>DocuMind AI build not found</h1><p>Please run the production build before starting the server.</p>');
       });
     }
   }

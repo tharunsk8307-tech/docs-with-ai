@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">DocsMind AI</string>
+    <string name="loading_message">Loading your workspace…</string>
+    <string name="retry">Retry</string>
+    <string name="press_back_again_to_exit">Press back again to exit DocsMind AI</string>
+    <string name="choose_document_title">Choose document or image</string>
+
+    <string name="download_in_progress">Downloading from DocsMind AI…</string>
+    <string name="download_started">Downloading %1$s</string>
+    <string name="download_saved">Saved %1$s to Downloads</string>
+    <string name="download_failed">Unable to download file. Please try again.</string>
+    <string name="download_blob_hint">Use the Export button inside DocsMind AI to save this file.</string>
+    <string name="download_blocked_insecure">Blocked insecure non-HTTPS download.</string>
+
+    <string name="error_offline_title">You are offline</string>
+    <string name="error_offline_message">Check your internet connection and tap Retry to reconnect to DocsMind AI.</string>
+    <string name="error_connection_title">Unable to connect</string>
+    <string name="error_generic_message">Something went wrong while loading DocsMind AI. Please try again.</string>
+    <string name="error_timeout_title">Connection timed out</string>
+    <string name="error_timeout_message">DocsMind AI is taking longer than expected to respond. Check your connection and retry.</string>
+    <string name="error_http_title">Service error (%1$d)</string>
+    <string name="error_http_message">DocsMind AI returned an error response. Please try again shortly.</string>
+    <string name="error_ssl_title">Secure connection failed</string>
+    <string name="error_ssl_message">The website security certificate could not be verified. Connection was cancelled for your safety.</string>
+    <string name="error_renderer_title">Display process restarted</string>
+    <string name="error_renderer_message">Tap Retry to reload your DocsMind AI workspace cleanly.</string>
+</resources>

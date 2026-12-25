@@ -6,6 +6,7 @@ export type ThemeMode = 'light' | 'dark';
 export interface UserProfile {
   uid: string;
   email: string;
+  username?: string;
   displayName: string;
   photoURL?: string;
   role: UserRole;
