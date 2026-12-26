@@ -345,7 +345,7 @@ service cloud.firestore {
 
     // Documents & RAG chunks & collaborative comments
     match /documents/{docId} {
-      allow get: if isValidId(docId) && (
+      allow get: if isSignedIn() && isValidId(docId) && (
         existing().ownerId == request.auth.uid ||
         (isVerified() && request.auth.token.email in existing().sharedWithEmails) ||
         isAdmin()
@@ -355,12 +355,12 @@ service cloud.firestore {
         (isVerified() && request.auth.token.email in resource.data.sharedWithEmails) ||
         isAdmin()
       );
-      allow create: if isVerified() && isValidId(docId)
+      allow create: if isSignedIn() && isValidId(docId)
         && isValidDocument(incoming(), docId)
         && incoming().ownerId == request.auth.uid
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
-      allow update: if isVerified() && isValidId(docId)
+      allow update: if isSignedIn() && isValidId(docId)
         && isValidDocument(incoming(), docId)
         && incoming().id == existing().id
         && incoming().ownerId == existing().ownerId
@@ -370,10 +370,10 @@ service cloud.firestore {
           isAdmin() ||
           (existing().ownerId == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'folder', 'tags', 'language', 'isFavorite', 'isArchived', 'isTrashed', 'status', 'summary', 'extractedText', 'wordCount', 'pageCount', 'sharedWithEmails', 'version', 'ocrApplied', 'classification', 'updatedAt']))
         );
-      allow delete: if isVerified() && isValidId(docId) && (existing().ownerId == request.auth.uid || isAdmin());
+      allow delete: if isSignedIn() && isValidId(docId) && (existing().ownerId == request.auth.uid || isAdmin());
 
       match /chunks/{chunkId} {
-        allow get: if isValidId(docId) && isValidId(chunkId) && (
+        allow get: if isSignedIn() && isValidId(docId) && isValidId(chunkId) && (
           existing().ownerId == request.auth.uid ||
           (isVerified() && request.auth.token.email in get(/databases/$(database)/documents/documents/$(docId)).data.sharedWithEmails) ||
           isAdmin()
@@ -383,17 +383,17 @@ service cloud.firestore {
           (isVerified() && request.auth.token.email in get(/databases/$(database)/documents/documents/$(docId)).data.sharedWithEmails) ||
           isAdmin()
         );
-        allow create: if isVerified() && isValidId(docId) && isValidId(chunkId)
+        allow create: if isSignedIn() && isValidId(docId) && isValidId(chunkId)
           && isValidChunk(incoming(), docId, chunkId)
           && incoming().ownerId == request.auth.uid
           && incoming().createdAt == request.time
           && get(/databases/$(database)/documents/documents/$(docId)).data.ownerId == request.auth.uid;
-        allow delete: if isVerified() && isValidId(docId) && isValidId(chunkId)
+        allow delete: if isSignedIn() && isValidId(docId) && isValidId(chunkId)
           && (existing().ownerId == request.auth.uid || isAdmin());
       }
 
       match /comments/{commentId} {
-        allow get: if isValidId(docId) && isValidId(commentId) && (
+        allow get: if isSignedIn() && isValidId(docId) && isValidId(commentId) && (
           existing().ownerId == request.auth.uid ||
           existing().authorId == request.auth.uid ||
           (isVerified() && request.auth.token.email in get(/databases/$(database)/documents/documents/$(docId)).data.sharedWithEmails) ||
@@ -404,17 +404,17 @@ service cloud.firestore {
           (isVerified() && request.auth.token.email in get(/databases/$(database)/documents/documents/$(docId)).data.sharedWithEmails) ||
           isAdmin()
         );
-        allow create: if isVerified() && isValidId(docId) && isValidId(commentId)
+        allow create: if isSignedIn() && isValidId(docId) && isValidId(commentId)
           && isValidComment(incoming(), docId, commentId)
           && incoming().authorId == request.auth.uid
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time
           && (
             get(/databases/$(database)/documents/documents/$(docId)).data.ownerId == request.auth.uid ||
-            request.auth.token.email in get(/databases/$(database)/documents/documents/$(docId)).data.sharedWithEmails
+            (isVerified() && request.auth.token.email in get(/databases/$(database)/documents/documents/$(docId)).data.sharedWithEmails)
           )
           && incoming().ownerId == get(/databases/$(database)/documents/documents/$(docId)).data.ownerId;
-        allow update: if isVerified() && isValidId(docId) && isValidId(commentId)
+        allow update: if isSignedIn() && isValidId(docId) && isValidId(commentId)
           && isValidComment(incoming(), docId, commentId)
           && incoming().id == existing().id
           && incoming().documentId == existing().documentId
@@ -427,123 +427,123 @@ service cloud.firestore {
             (existing().authorId == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['content', 'resolved', 'updatedAt'])) ||
             (existing().ownerId == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['resolved', 'updatedAt']))
           );
-        allow delete: if isVerified() && isValidId(docId) && isValidId(commentId)
+        allow delete: if isSignedIn() && isValidId(docId) && isValidId(commentId)
           && (existing().authorId == request.auth.uid || existing().ownerId == request.auth.uid || isAdmin());
       }
     }
 
     // Conversations & messages
     match /conversations/{convId} {
-      allow get: if isValidId(convId) && (existing().ownerId == request.auth.uid || isAdmin());
+      allow get: if isSignedIn() && isValidId(convId) && (existing().ownerId == request.auth.uid || isAdmin());
       allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
-      allow create: if isVerified() && isValidId(convId)
+      allow create: if isSignedIn() && isValidId(convId)
         && isValidConversation(incoming(), convId)
         && incoming().ownerId == request.auth.uid
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
-      allow update: if isVerified() && isValidId(convId)
+      allow update: if isSignedIn() && isValidId(convId)
         && isValidConversation(incoming(), convId)
         && incoming().id == existing().id
         && incoming().ownerId == existing().ownerId
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (isAdmin() || (existing().ownerId == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'documentIds', 'documentTitles', 'mode', 'model', 'language', 'messageCount', 'updatedAt'])));
-      allow delete: if isVerified() && isValidId(convId) && (existing().ownerId == request.auth.uid || isAdmin());
+      allow delete: if isSignedIn() && isValidId(convId) && (existing().ownerId == request.auth.uid || isAdmin());
 
       match /messages/{msgId} {
-        allow get: if isValidId(convId) && isValidId(msgId) && (existing().ownerId == request.auth.uid || isAdmin());
+        allow get: if isSignedIn() && isValidId(convId) && isValidId(msgId) && (existing().ownerId == request.auth.uid || isAdmin());
         allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
-        allow create: if isVerified() && isValidId(convId) && isValidId(msgId)
+        allow create: if isSignedIn() && isValidId(convId) && isValidId(msgId)
           && isValidMessage(incoming(), convId, msgId)
           && incoming().ownerId == request.auth.uid
           && incoming().createdAt == request.time
           && get(/databases/$(database)/documents/conversations/$(convId)).data.ownerId == request.auth.uid;
-        allow update: if isVerified() && isValidId(convId) && isValidId(msgId)
+        allow update: if isSignedIn() && isValidId(convId) && isValidId(msgId)
           && isValidMessage(incoming(), convId, msgId)
           && incoming().id == existing().id
           && incoming().ownerId == existing().ownerId
           && incoming().createdAt == existing().createdAt
           && (isAdmin() || (existing().ownerId == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['feedback'])));
-        allow delete: if isVerified() && isValidId(convId) && isValidId(msgId) && (existing().ownerId == request.auth.uid || isAdmin());
+        allow delete: if isSignedIn() && isValidId(convId) && isValidId(msgId) && (existing().ownerId == request.auth.uid || isAdmin());
       }
     }
 
     // Study notes
     match /notes/{noteId} {
-      allow get: if isValidId(noteId) && (existing().ownerId == request.auth.uid || isAdmin());
+      allow get: if isSignedIn() && isValidId(noteId) && (existing().ownerId == request.auth.uid || isAdmin());
       allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
-      allow create: if isVerified() && isValidId(noteId) && isValidNote(incoming(), noteId)
+      allow create: if isSignedIn() && isValidId(noteId) && isValidNote(incoming(), noteId)
         && incoming().ownerId == request.auth.uid && incoming().createdAt == request.time && incoming().updatedAt == request.time;
-      allow update: if isVerified() && isValidId(noteId) && isValidNote(incoming(), noteId)
+      allow update: if isSignedIn() && isValidId(noteId) && isValidNote(incoming(), noteId)
         && incoming().id == existing().id && incoming().ownerId == existing().ownerId && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (isAdmin() || (existing().ownerId == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'content', 'category', 'tags', 'updatedAt'])));
-      allow delete: if isVerified() && isValidId(noteId) && (existing().ownerId == request.auth.uid || isAdmin());
+      allow delete: if isSignedIn() && isValidId(noteId) && (existing().ownerId == request.auth.uid || isAdmin());
     }
 
     // Quizzes
     match /quizzes/{quizId} {
-      allow get: if isValidId(quizId) && (existing().ownerId == request.auth.uid || isAdmin());
+      allow get: if isSignedIn() && isValidId(quizId) && (existing().ownerId == request.auth.uid || isAdmin());
       allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
-      allow create: if isVerified() && isValidId(quizId) && isValidQuiz(incoming(), quizId)
+      allow create: if isSignedIn() && isValidId(quizId) && isValidQuiz(incoming(), quizId)
         && incoming().ownerId == request.auth.uid && incoming().createdAt == request.time && incoming().updatedAt == request.time;
-      allow update: if isVerified() && isValidId(quizId) && isValidQuiz(incoming(), quizId)
+      allow update: if isSignedIn() && isValidId(quizId) && isValidQuiz(incoming(), quizId)
         && incoming().id == existing().id && incoming().ownerId == existing().ownerId && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (isAdmin() || (!existing().completed && existing().ownerId == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['questions', 'score', 'completed', 'updatedAt'])));
-      allow delete: if isVerified() && isValidId(quizId) && (existing().ownerId == request.auth.uid || isAdmin());
+      allow delete: if isSignedIn() && isValidId(quizId) && (existing().ownerId == request.auth.uid || isAdmin());
     }
 
     // Flashcards
     match /flashcards/{deckId} {
-      allow get: if isValidId(deckId) && (existing().ownerId == request.auth.uid || isAdmin());
+      allow get: if isSignedIn() && isValidId(deckId) && (existing().ownerId == request.auth.uid || isAdmin());
       allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
-      allow create: if isVerified() && isValidId(deckId) && isValidDeck(incoming(), deckId)
+      allow create: if isSignedIn() && isValidId(deckId) && isValidDeck(incoming(), deckId)
         && incoming().ownerId == request.auth.uid && incoming().createdAt == request.time && incoming().updatedAt == request.time;
-      allow update: if isVerified() && isValidId(deckId) && isValidDeck(incoming(), deckId)
+      allow update: if isSignedIn() && isValidId(deckId) && isValidDeck(incoming(), deckId)
         && incoming().id == existing().id && incoming().ownerId == existing().ownerId && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (isAdmin() || (existing().ownerId == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'cards', 'masteredCount', 'updatedAt'])));
-      allow delete: if isVerified() && isValidId(deckId) && (existing().ownerId == request.auth.uid || isAdmin());
+      allow delete: if isSignedIn() && isValidId(deckId) && (existing().ownerId == request.auth.uid || isAdmin());
     }
 
     // Mind maps & knowledge graphs
     match /mindmaps/{mapId} {
-      allow get: if isValidId(mapId) && (existing().ownerId == request.auth.uid || isAdmin());
+      allow get: if isSignedIn() && isValidId(mapId) && (existing().ownerId == request.auth.uid || isAdmin());
       allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
-      allow create: if isVerified() && isValidId(mapId) && isValidMindMap(incoming(), mapId)
+      allow create: if isSignedIn() && isValidId(mapId) && isValidMindMap(incoming(), mapId)
         && incoming().ownerId == request.auth.uid && incoming().createdAt == request.time && incoming().updatedAt == request.time;
-      allow update: if isVerified() && isValidId(mapId) && isValidMindMap(incoming(), mapId)
+      allow update: if isSignedIn() && isValidId(mapId) && isValidMindMap(incoming(), mapId)
         && incoming().id == existing().id && incoming().ownerId == existing().ownerId && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (isAdmin() || (existing().ownerId == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'nodes', 'edges', 'timeline', 'updatedAt'])));
-      allow delete: if isVerified() && isValidId(mapId) && (existing().ownerId == request.auth.uid || isAdmin());
+      allow delete: if isSignedIn() && isValidId(mapId) && (existing().ownerId == request.auth.uid || isAdmin());
     }
 
     // Document comparisons
     match /comparisons/{compId} {
-      allow get: if isValidId(compId) && (existing().ownerId == request.auth.uid || isAdmin());
+      allow get: if isSignedIn() && isValidId(compId) && (existing().ownerId == request.auth.uid || isAdmin());
       allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
-      allow create: if isVerified() && isValidId(compId) && isValidComparison(incoming(), compId)
+      allow create: if isSignedIn() && isValidId(compId) && isValidComparison(incoming(), compId)
         && incoming().ownerId == request.auth.uid && incoming().createdAt == request.time;
-      allow delete: if isVerified() && isValidId(compId) && (existing().ownerId == request.auth.uid || isAdmin());
+      allow delete: if isSignedIn() && isValidId(compId) && (existing().ownerId == request.auth.uid || isAdmin());
     }
 
     // Notifications
     match /notifications/{notifId} {
-      allow get: if isValidId(notifId) && (existing().userId == request.auth.uid || isAdmin());
+      allow get: if isSignedIn() && isValidId(notifId) && (existing().userId == request.auth.uid || isAdmin());
       allow list: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin());
-      allow create: if isVerified() && isValidId(notifId) && isValidNotification(incoming(), notifId)
+      allow create: if isSignedIn() && isValidId(notifId) && isValidNotification(incoming(), notifId)
         && incoming().userId == request.auth.uid && incoming().createdAt == request.time;
-      allow update: if isVerified() && isValidId(notifId) && isValidNotification(incoming(), notifId)
+      allow update: if isSignedIn() && isValidId(notifId) && isValidNotification(incoming(), notifId)
         && incoming().id == existing().id && incoming().userId == existing().userId && incoming().createdAt == existing().createdAt
         && (isAdmin() || (existing().userId == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['isRead'])));
-      allow delete: if isVerified() && isValidId(notifId) && (existing().userId == request.auth.uid || isAdmin());
+      allow delete: if isSignedIn() && isValidId(notifId) && (existing().userId == request.auth.uid || isAdmin());
     }
 
     // Team invitations
     match /invitations/{invId} {
-      allow get: if isValidId(invId) && (
+      allow get: if isSignedIn() && isValidId(invId) && (
         existing().inviterId == request.auth.uid ||
         (isVerified() && existing().inviteeEmail == request.auth.token.email) ||
         isAdmin()
@@ -553,35 +553,35 @@ service cloud.firestore {
         (isVerified() && resource.data.inviteeEmail == request.auth.token.email) ||
         isAdmin()
       );
-      allow create: if isVerified() && isValidId(invId) && isValidInvitation(incoming(), invId)
+      allow create: if isSignedIn() && isValidId(invId) && isValidInvitation(incoming(), invId)
         && incoming().inviterId == request.auth.uid
         && incoming().status == 'pending'
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
-      allow update: if isVerified() && isValidId(invId) && isValidInvitation(incoming(), invId)
+      allow update: if isSignedIn() && isValidId(invId) && isValidInvitation(incoming(), invId)
         && incoming().id == existing().id && incoming().inviterId == existing().inviterId && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
           isAdmin() ||
-          (existing().status == 'pending' && existing().inviteeEmail == request.auth.token.email && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
+          (isVerified() && existing().status == 'pending' && existing().inviteeEmail == request.auth.token.email && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
           (existing().inviterId == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'role', 'updatedAt']))
         );
-      allow delete: if isVerified() && isValidId(invId) && (existing().inviterId == request.auth.uid || isAdmin());
+      allow delete: if isSignedIn() && isValidId(invId) && (existing().inviterId == request.auth.uid || isAdmin());
     }
 
     // Audit logs (append-only for users, readable by owner or admin)
     match /auditLogs/{logId} {
-      allow get: if isValidId(logId) && (existing().userId == request.auth.uid || isAdmin());
+      allow get: if isSignedIn() && isValidId(logId) && (existing().userId == request.auth.uid || isAdmin());
       allow list: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin());
-      allow create: if isVerified() && isValidId(logId) && isValidAuditLog(incoming(), logId)
+      allow create: if isSignedIn() && isValidId(logId) && isValidAuditLog(incoming(), logId)
         && incoming().userId == request.auth.uid && incoming().createdAt == request.time;
     }
 
     // AI usage analytics
     match /usageRecords/{usageId} {
-      allow get: if isValidId(usageId) && (existing().userId == request.auth.uid || isAdmin());
+      allow get: if isSignedIn() && isValidId(usageId) && (existing().userId == request.auth.uid || isAdmin());
       allow list: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin());
-      allow create: if isVerified() && isValidId(usageId) && isValidUsageRecord(incoming(), usageId)
+      allow create: if isSignedIn() && isValidId(usageId) && isValidUsageRecord(incoming(), usageId)
         && incoming().userId == request.auth.uid && incoming().createdAt == request.time;
     }
 

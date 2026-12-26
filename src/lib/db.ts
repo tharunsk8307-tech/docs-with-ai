@@ -148,7 +148,7 @@ export async function listUserDocuments(includeShared = true): Promise<DocumentR
     void err;
   }
 
-  if (includeShared && email) {
+  if (includeShared && email && auth.currentUser?.emailVerified) {
     try {
       const sharedQ = query(
         collection(db, 'documents'),
@@ -270,8 +270,10 @@ export async function deleteDocumentPermanently(docId: string): Promise<void> {
 }
 
 export async function listDocumentChunks(docId: string): Promise<DocumentChunk[]> {
+  const uid = auth.currentUser?.uid;
+  if (!uid) return [];
   try {
-    const q = query(collection(db, 'documents', docId, 'chunks'), limit(60));
+    const q = query(collection(db, 'documents', docId, 'chunks'), where('ownerId', '==', uid), limit(60));
     const snap = await getDocs(q);
     return snap.docs.map((d) => d.data() as DocumentChunk).sort((a, b) => a.chunkIndex - b.chunkIndex);
   } catch {
@@ -280,8 +282,10 @@ export async function listDocumentChunks(docId: string): Promise<DocumentChunk[]
 }
 
 export async function listDocumentComments(docId: string): Promise<DocumentComment[]> {
+  const uid = auth.currentUser?.uid;
+  if (!uid) return [];
   try {
-    const q = query(collection(db, 'documents', docId, 'comments'), limit(100));
+    const q = query(collection(db, 'documents', docId, 'comments'), where('ownerId', '==', uid), limit(100));
     const snap = await getDocs(q);
     return snap.docs.map((d) => d.data() as DocumentComment);
   } catch {
@@ -416,14 +420,18 @@ export async function addChatMessage(
   };
   try {
     await setDoc(doc(db, 'conversations', convId, 'messages', id), payload);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, `conversations/${convId}/messages/${id}`);
+  }
+  try {
     await updateDoc(doc(db, 'conversations', convId), {
       messageCount: Math.max(0, Math.round(nextMessageCount)),
       updatedAt: serverTimestamp(),
     });
-    return payload as unknown as ChatMessage;
   } catch (err) {
-    handleFirestoreError(err, OperationType.CREATE, `conversations/${convId}/messages/${id}`);
+    handleFirestoreError(err, OperationType.UPDATE, `conversations/${convId}`);
   }
+  return payload as unknown as ChatMessage;
 }
 
 export async function updateMessageFeedback(convId: string, msgId: string, feedback: 'up' | 'down' | 'none'): Promise<void> {
@@ -641,7 +649,7 @@ export async function listInvitations(): Promise<InvitationItem[]> {
   try {
     const sent = await getDocs(query(collection(db, 'invitations'), where('inviterId', '==', uid), limit(40)));
     sent.forEach((d) => map.set(d.id, d.data() as InvitationItem));
-    if (email) {
+    if (email && auth.currentUser?.emailVerified) {
       const recv = await getDocs(query(collection(db, 'invitations'), where('inviteeEmail', '==', email), limit(40)));
       recv.forEach((d) => map.set(d.id, d.data() as InvitationItem));
     }
