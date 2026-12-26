@@ -260,9 +260,9 @@ service cloud.firestore {
         && data.keys().hasOnly(['id', 'userId', 'action', 'resourceType', 'resourceId', 'details', 'createdAt'])
         && data.id == logId && isValidId(data.id)
         && isValidId(data.userId)
-        && isBoundedString(data.action, 100)
-        && isBoundedString(data.resourceType, 64)
-        && isBoundedString(data.resourceId, 128)
+        && isBoundedString(data.action, 100) && data.action.size() >= 1
+        && isBoundedString(data.resourceType, 64) && data.resourceType.size() >= 1
+        && isBoundedString(data.resourceId, 128) && data.resourceId.size() >= 1
         && isBoundedString(data.details, 1000)
         && data.createdAt is timestamp;
     }
@@ -273,7 +273,7 @@ service cloud.firestore {
         && data.id == usageId && isValidId(data.id)
         && isValidId(data.userId)
         && data.feature in ['chat', 'summary', 'quiz', 'tutor', 'flashcards', 'mindmap', 'ocr', 'compare', 'voice', 'rag']
-        && isBoundedString(data.model, 64)
+        && isBoundedString(data.model, 64) && data.model.size() >= 1
         && data.tokensEstimated is int && data.tokensEstimated >= 0 && data.tokensEstimated <= 500000
         && data.latencyMs is int && data.latencyMs >= 0 && data.latencyMs <= 300000
         && data.createdAt is timestamp;
@@ -569,20 +569,22 @@ service cloud.firestore {
       allow delete: if isSignedIn() && isValidId(invId) && (existing().inviterId == request.auth.uid || isAdmin());
     }
 
-    // Audit logs (append-only for users, readable by owner or admin)
+    // Audit logs (strictly append-only and immutable; readable by owner or admin)
     match /auditLogs/{logId} {
       allow get: if isSignedIn() && isValidId(logId) && (existing().userId == request.auth.uid || isAdmin());
       allow list: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin());
       allow create: if isSignedIn() && isValidId(logId) && isValidAuditLog(incoming(), logId)
         && incoming().userId == request.auth.uid && incoming().createdAt == request.time;
+      allow update, delete: if false;
     }
 
-    // AI usage analytics
+    // AI usage analytics (strictly append-only; users cannot edit, reset, lower, or delete counts)
     match /usageRecords/{usageId} {
       allow get: if isSignedIn() && isValidId(usageId) && (existing().userId == request.auth.uid || isAdmin());
       allow list: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin());
       allow create: if isSignedIn() && isValidId(usageId) && isValidUsageRecord(incoming(), usageId)
         && incoming().userId == request.auth.uid && incoming().createdAt == request.time;
+      allow update, delete: if false;
     }
 
     // System announcements (readable by verified signed-in users when active, writable by admins)
