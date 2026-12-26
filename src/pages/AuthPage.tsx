@@ -535,6 +535,8 @@ export function AuthPage({ mode }: { mode: AuthMode }) {
             src="/src/assets/images/documind_login_editorial_1797697190087.jpg"
             alt="Minimalist architectural study desk with layered translucent sheets and obsidian glass monolith"
             referrerPolicy="no-referrer"
+            loading="lazy"
+            decoding="async"
             className="w-full h-full object-cover"
           />
           <div className="absolute inset-0 bg-gradient-to-t from-slate-950/75 via-slate-950/20 to-transparent flex flex-col justify-end p-12 text-white">

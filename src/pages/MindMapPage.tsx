@@ -4,6 +4,7 @@ import { Network, Loader2, Sparkles, Download, Trash2, Calendar } from 'lucide-r
 import { useToast } from '../components/Toast';
 import { listOwned, listUserDocuments, logUsage, removeOwned, saveMindMap } from '../lib/db';
 import { exportAsJson } from '../lib/export';
+import { sampleRepresentativeText } from '../lib/rag';
 import type { DocumentRecord, MindMapNode, MindMapRecord } from '../types';
 
 const NODE_COLORS: Record<MindMapNode['type'], string> = {
@@ -42,6 +43,7 @@ export function MindMapPage() {
   }, []);
 
   const handleGenerate = async () => {
+    if (generating) return;
     const docRecord = docs.find((d) => d.id === docId);
     if (!docRecord) return;
     setGenerating(true);
@@ -49,7 +51,10 @@ export function MindMapPage() {
       const res = await fetch('/api/ai/mindmap', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ title: docRecord.title, text: docRecord.extractedText.slice(0, 26000) }),
+        body: JSON.stringify({
+          title: docRecord.title,
+          text: sampleRepresentativeText(docRecord.extractedText, 10000),
+        }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Mind map extraction failed.');
@@ -64,7 +69,9 @@ export function MindMapPage() {
       setMaps((prev) => [saved, ...prev]);
       setActive(saved);
       setSelectedNode(saved.nodes[0] || null);
-      await logUsage('mindmap', 'gemini-helium', data.tokensEstimated || 700, data.latencyMs || 1400);
+      if (!data.cached) {
+        await logUsage('mindmap', data.model || 'gemini-3.5-flash-lite', data.tokensEstimated || 700, data.latencyMs || 1400);
+      }
       showToast('Knowledge graph extracted and saved.', 'success');
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Unable to generate mind map.', 'error');

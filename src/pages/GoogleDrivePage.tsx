@@ -21,6 +21,7 @@ import {
   Unplug,
   HardDrive,
   ExternalLink,
+  Copy,
   X,
 } from 'lucide-react';
 import { useToast } from '../components/Toast';
@@ -35,11 +36,13 @@ import {
   downloadDriveItemAsFile,
   DRIVE_FOLDER_MIME,
   DriveAuthError,
+  DriveConnectError,
   getDriveAccessToken,
   getDriveFileTypeLabel,
   GOOGLE_DOC_MIME,
   GOOGLE_SHEET_MIME,
   GOOGLE_SLIDE_MIME,
+  isEmbeddedInIframe,
   listDriveFiles,
   renameDriveFile,
   subscribeDriveToken,
@@ -47,6 +50,7 @@ import {
   type DriveCategory,
   type DriveFileItem,
 } from '../lib/googleDrive';
+import { isAndroidAppWebView } from '../lib/nativeBridge';
 import type { DocumentRecord } from '../types';
 
 interface FolderCrumb {
@@ -103,6 +107,10 @@ export function GoogleDrivePage() {
   const [token, setToken] = useState<string | null>(() => getDriveAccessToken());
   const [connecting, setConnecting] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [authErrorCode, setAuthErrorCode] = useState<string | null>(null);
+  const isNativeWebView = isAndroidAppWebView();
+  const inIframe = isEmbeddedInIframe();
+  const currentPageUrl = typeof window !== 'undefined' ? window.location.href : '';
 
   const [breadcrumbs, setBreadcrumbs] = useState<FolderCrumb[]>([{ id: 'root', name: 'My Drive' }]);
   const [category, setCategory] = useState<DriveCategory>('all');
@@ -173,26 +181,48 @@ export function GoogleDrivePage() {
     }
   }, [token, currentFolder.id, activeSearch, category, loadFiles]);
 
-  const handleConnect = async () => {
+  const handleCopyLink = async () => {
+    try {
+      await navigator.clipboard.writeText(currentPageUrl);
+      showToast('Link copied. Open it in Chrome or your browser to connect Google Drive.', 'success');
+    } catch {
+      showToast('Copy this URL from your address bar and open it in your browser.', 'info');
+    }
+  };
+
+  const handleConnect = () => {
+    if (isNativeWebView) {
+      setAuthErrorCode('drive/native-webview-unsupported');
+      setAuthError('Open in browser to connect Drive');
+      return;
+    }
+
+    // Call connectGoogleDrive synchronously inside the click gesture (no await before popup).
     setConnecting(true);
     setAuthError(null);
+    setAuthErrorCode(null);
     setFetchError(null);
-    try {
-      const nextToken = await connectGoogleDrive();
-      setToken(nextToken);
-      showToast('Connected to Google Drive.', 'success');
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Unable to connect to Google Drive.';
-      if (msg.includes('popup-closed-by-user')) {
-        setAuthError('Google permission popup was closed before completing. Please try again.');
-      } else if (msg.includes('popup-blocked')) {
-        setAuthError('Browser blocked the Google sign-in popup. Allow popups for this site and retry.');
-      } else {
-        setAuthError(msg);
-      }
-    } finally {
-      setConnecting(false);
-    }
+
+    connectGoogleDrive()
+      .then((nextToken) => {
+        setToken(nextToken);
+        showToast('Connected to Google Drive.', 'success');
+      })
+      .catch((err: unknown) => {
+        if (err instanceof DriveConnectError) {
+          setAuthErrorCode(err.code);
+          setAuthError(err.message);
+        } else {
+          const code = (err as { code?: string })?.code || 'unknown';
+          const msg = err instanceof Error ? err.message : 'Unable to connect to Google Drive.';
+          console.error('[GoogleDrive Connect Error]', { code, msg });
+          setAuthErrorCode(code);
+          setAuthError(msg);
+        }
+      })
+      .finally(() => {
+        setConnecting(false);
+      });
   };
 
   const handleDisconnect = () => {
@@ -267,7 +297,7 @@ export function GoogleDrivePage() {
 
       await logUsage(
         data.ocrApplied ? 'ocr' : 'rag',
-        'gemini-helium',
+        data.model || 'gemini-3.5-flash-lite',
         data.tokensEstimated || 300,
         data.latencyMs || 500
       );
@@ -416,30 +446,99 @@ export function GoogleDrivePage() {
               className="p-3.5 rounded-lg border border-red-200 dark:border-red-900 bg-red-50 dark:bg-red-950/40 text-sm text-red-700 dark:text-red-300 text-left flex items-start gap-2.5"
             >
               <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-              <span>{authError}</span>
+              <div className="space-y-1 min-w-0">
+                <p>{authError}</p>
+                {authErrorCode && (
+                  <p className="text-xs font-mono opacity-80 break-all">
+                    Error code: {authErrorCode}
+                  </p>
+                )}
+              </div>
             </div>
           )}
 
-          <div className="flex flex-col items-center gap-3">
-            <button
-              type="button"
-              onClick={handleConnect}
-              disabled={connecting}
-              className="inline-flex items-center justify-center gap-3 px-6 py-3 rounded-lg bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 font-medium text-sm hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors disabled:opacity-60 shadow-xs"
-            >
-              <svg className="w-5 h-5 shrink-0" viewBox="0 0 48 48" aria-hidden="true">
-                <path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z" />
-                <path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z" />
-                <path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z" />
-                <path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z" />
-              </svg>
-              <span>{connecting ? 'Connecting...' : 'Sign in with Google'}</span>
-            </button>
+          {isNativeWebView ? (
+            <div className="space-y-4">
+              <div
+                role="status"
+                className="p-4 rounded-xl border border-amber-200 dark:border-amber-900 bg-amber-50 dark:bg-amber-950/40 text-sm text-amber-900 dark:text-amber-200 text-left space-y-1.5"
+              >
+                <p className="font-semibold">Open in browser to connect Drive</p>
+                <p className="text-xs leading-relaxed opacity-90">
+                  The Android app WebView cannot open Google OAuth popups and only receives a sign-in ID token, not a Google Drive access token. Open DocsMind AI in Chrome or another mobile browser to connect Google Drive.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center justify-center gap-2.5">
+                <a
+                  href={currentPageUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-medium text-sm transition-colors"
+                >
+                  <ExternalLink className="w-4 h-4" />
+                  <span>Open in browser</span>
+                </a>
+                <button
+                  type="button"
+                  onClick={() => void handleCopyLink()}
+                  className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-lg bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 font-medium text-sm hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors"
+                >
+                  <Copy className="w-4 h-4" />
+                  <span>Copy link</span>
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="flex flex-col items-center gap-3">
+              {inIframe && (
+                <div className="w-full p-3 rounded-lg border border-blue-200 dark:border-blue-900 bg-blue-50 dark:bg-blue-950/40 text-xs text-blue-900 dark:text-blue-200 text-left flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <span>
+                    You are viewing DocsMind AI inside an embedded preview frame, where Google OAuth popups may close early. For the most reliable Drive connection, open this page in a new tab.
+                  </span>
+                  <a
+                    href={currentPageUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-blue-600 hover:bg-blue-700 text-white font-medium whitespace-nowrap shrink-0"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" />
+                    <span>Open in new tab</span>
+                  </a>
+                </div>
+              )}
 
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              Access tokens are kept in memory only and cleared automatically when you sign out.
-            </p>
-          </div>
+              <button
+                type="button"
+                onClick={handleConnect}
+                disabled={connecting}
+                className="inline-flex items-center justify-center gap-3 px-6 py-3 rounded-lg bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 font-medium text-sm hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors disabled:opacity-60 shadow-xs"
+              >
+                <svg className="w-5 h-5 shrink-0" viewBox="0 0 48 48" aria-hidden="true">
+                  <path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z" />
+                  <path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z" />
+                  <path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z" />
+                  <path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z" />
+                </svg>
+                <span>{connecting ? 'Connecting...' : 'Sign in with Google'}</span>
+              </button>
+
+              {authErrorCode === 'auth/popup-closed-by-user' && inIframe && (
+                <a
+                  href={currentPageUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 text-xs font-medium text-blue-600 dark:text-blue-400 hover:underline"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" />
+                  <span>Open in new tab to connect Google Drive</span>
+                </a>
+              )}
+
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Access tokens are kept in memory only and cleared automatically when you sign out.
+              </p>
+            </div>
+          )}
         </div>
       </div>
     );

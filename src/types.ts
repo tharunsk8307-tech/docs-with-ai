@@ -285,8 +285,8 @@ export interface ModelOption {
 }
 
 export const AVAILABLE_MODELS: ModelOption[] = [
-  { id: 'gemini-helium', label: 'Gemini Helium', provider: 'gemini', description: 'Balanced reasoning, RAG, OCR & multilingual' },
-  { id: 'gemini-3.5-flash-lite', label: 'Gemini Flash Lite', provider: 'gemini', description: 'Low-latency summaries & rapid Q&A' },
-  { id: 'ollama-llama3', label: 'Llama 3 (Ollama Local)', provider: 'ollama', description: 'Uses local Ollama if configured, else Gemini Helium fallback' },
+  { id: 'gemini-3.5-flash-lite', label: 'Gemini Flash Lite (Default)', provider: 'gemini', description: 'Fast, high-quota default for chat, tutor, summaries, quizzes & OCR' },
+  { id: 'gemini-helium', label: 'Gemini Helium', provider: 'gemini', description: 'Deeper reasoning (limited free-tier requests per day)' },
+  { id: 'ollama-llama3', label: 'Llama 3 (Ollama Local)', provider: 'ollama', description: 'Uses local Ollama if configured, else Gemini Flash Lite fallback' },
   { id: 'ollama-qwen2', label: 'Qwen 2.5 (Ollama Local)', provider: 'ollama', description: 'Local multilingual model with automatic Gemini fallback' },
 ];

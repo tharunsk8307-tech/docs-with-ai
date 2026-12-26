@@ -9,7 +9,7 @@ export function SettingsPage() {
   const { showToast } = useToast();
 
   const [displayName, setDisplayName] = useState(profile?.displayName || user?.displayName || '');
-  const [preferredModel, setPreferredModel] = useState(profile?.preferredModel || 'gemini-helium');
+  const [preferredModel, setPreferredModel] = useState(profile?.preferredModel || 'gemini-3.5-flash-lite');
   const [preferredLanguage, setPreferredLanguage] = useState<PreferredLanguage>(profile?.preferredLanguage || 'en');
   const [saving, setSaving] = useState(false);
 

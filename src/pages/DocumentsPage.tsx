@@ -17,13 +17,15 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../components/Toast';
+import type { QueryDocumentSnapshot } from 'firebase/firestore';
 import {
   deleteDocumentPermanently,
-  listUserDocuments,
+  listUserDocumentsPage,
   logUsage,
   saveDocumentWithChunks,
   updateDocumentFields,
 } from '../lib/db';
+import { TableRowSkeleton } from '../components/Skeletons';
 import { formatBytes, formatTimestamp } from '../lib/export';
 import type { DocumentRecord } from '../types';
 
@@ -37,6 +39,9 @@ export function DocumentsPage() {
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const [docs, setDocs] = useState<DocumentRecord[]>([]);
+  const [lastCursor, setLastCursor] = useState<QueryDocumentSnapshot | null>(null);
+  const [hasMore, setHasMore] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [loading, setLoading] = useState(true);
   const [uploading, setUploading] = useState(false);
   const [uploadStatus, setUploadStatus] = useState('');
@@ -51,12 +56,32 @@ export function DocumentsPage() {
   const refresh = async () => {
     setLoading(true);
     try {
-      const list = await listUserDocuments(true);
-      setDocs(list);
+      const page = await listUserDocumentsPage(25, null, true);
+      setDocs(page.docs);
+      setLastCursor(page.lastCursor);
+      setHasMore(page.hasMore);
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Failed to load documents', 'error');
     } finally {
       setLoading(false);
+    }
+  };
+
+  const loadMore = async () => {
+    if (!lastCursor || loadingMore) return;
+    setLoadingMore(true);
+    try {
+      const page = await listUserDocumentsPage(25, lastCursor, false);
+      setDocs((prev) => {
+        const seen = new Set(prev.map((d) => d.id));
+        return [...prev, ...page.docs.filter((d) => !seen.has(d.id))];
+      });
+      setLastCursor(page.lastCursor);
+      setHasMore(page.hasMore);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to load more documents', 'error');
+    } finally {
+      setLoadingMore(false);
     }
   };
 
@@ -126,7 +151,7 @@ export function DocumentsPage() {
           data.chunks || []
         );
 
-        await logUsage(data.ocrApplied ? 'ocr' : 'rag', 'gemini-helium', data.tokensEstimated || 300, data.latencyMs || 500);
+        await logUsage(data.ocrApplied ? 'ocr' : 'rag', data.model || 'gemini-3.5-flash-lite', data.tokensEstimated || 300, data.latencyMs || 500);
         successCount++;
       }
 
@@ -356,11 +381,7 @@ export function DocumentsPage() {
       {/* Document Table */}
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
         {loading ? (
-          <div className="divide-y divide-slate-200 dark:divide-slate-800">
-            {[1, 2, 3, 4].map((i) => (
-              <div key={i} className="h-16 px-5 animate-pulse bg-slate-50/40 dark:bg-slate-900" />
-            ))}
-          </div>
+          <TableRowSkeleton rows={5} />
         ) : filteredDocs.length === 0 ? (
           <div className="p-12 text-center space-y-2">
             <FolderOpen className="w-8 h-8 text-slate-400 mx-auto" />
@@ -480,6 +501,18 @@ export function DocumentsPage() {
                 ))}
               </tbody>
             </table>
+            {hasMore && (
+              <div className="px-5 py-3 border-t border-slate-200 dark:border-slate-800 flex justify-center">
+                <button
+                  type="button"
+                  onClick={() => void loadMore()}
+                  disabled={loadingMore}
+                  className="px-4 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50"
+                >
+                  {loadingMore ? 'Loading more...' : 'Load more documents'}
+                </button>
+              </div>
+            )}
           </div>
         )}
       </div>

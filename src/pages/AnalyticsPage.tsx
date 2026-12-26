@@ -14,6 +14,7 @@ import {
 import { Download } from 'lucide-react';
 import { listOwned, listUsageRecords, listUserDocuments } from '../lib/db';
 import { exportAsCsv, formatBytes } from '../lib/export';
+import { SkeletonBlock } from '../components/Skeletons';
 import type { DocumentRecord, QuizRecord, UsageRecord } from '../types';
 
 const COLORS = ['#2563eb', '#0f172a', '#0891b2', '#7c3aed', '#16a34a', '#d97706'];
@@ -98,15 +99,24 @@ export function AnalyticsPage() {
       {/* KPI Strip */}
       <section className="grid grid-cols-2 lg:grid-cols-4 gap-4">
         {[
-          { label: 'Storage used', value: loading ? '—' : formatBytes(totalBytes), sub: `${docs.length} active files` },
-          { label: 'Estimated tokens', value: loading ? '—' : totalTokens.toLocaleString(), sub: `${usage.length} AI requests` },
-          { label: 'Avg AI latency', value: loading ? '—' : `${avgLatency} ms`, sub: 'End-to-end processing' },
-          { label: 'Avg quiz score', value: loading ? '—' : completedQuizzes.length ? `${avgQuizScore}%` : '—', sub: `${completedQuizzes.length} graded quizzes` },
+          { label: 'Storage used', value: formatBytes(totalBytes), sub: `${docs.length} active files` },
+          { label: 'Estimated tokens', value: totalTokens.toLocaleString(), sub: `${usage.length} AI requests` },
+          { label: 'Avg AI latency', value: `${avgLatency} ms`, sub: 'End-to-end processing' },
+          { label: 'Avg quiz score', value: completedQuizzes.length ? `${avgQuizScore}%` : '—', sub: `${completedQuizzes.length} graded quizzes` },
         ].map((kpi) => (
-          <div key={kpi.label} className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-1">
+          <div key={kpi.label} className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-1.5">
             <div className="text-xs font-medium text-slate-500 dark:text-slate-400">{kpi.label}</div>
-            <div className="font-display text-2xl font-bold tabular-nums text-slate-900 dark:text-white">{kpi.value}</div>
-            <div className="text-xs text-slate-500 tabular-nums">{kpi.sub}</div>
+            {loading ? (
+              <>
+                <SkeletonBlock className="h-7 w-20" />
+                <SkeletonBlock className="h-3.5 w-24" />
+              </>
+            ) : (
+              <>
+                <div className="font-display text-2xl font-bold tabular-nums text-slate-900 dark:text-white">{kpi.value}</div>
+                <div className="text-xs text-slate-500 tabular-nums">{kpi.sub}</div>
+              </>
+            )}
           </div>
         ))}
       </section>

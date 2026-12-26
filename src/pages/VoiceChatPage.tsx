@@ -3,7 +3,9 @@ import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { Mic, MicOff, Volume2, Loader2, Send, Square } from 'lucide-react';
 import { useToast } from '../components/Toast';
+import { useAuth } from '../context/AuthContext';
 import { listUserDocuments, logUsage } from '../lib/db';
+import { selectRelevantDocumentExcerpts } from '../lib/rag';
 import type { DocumentRecord } from '../types';
 
 interface VoiceTurn {
@@ -24,6 +26,8 @@ type SpeechRecInstance = {
 
 export function VoiceChatPage() {
   const { showToast } = useToast();
+  const { profile } = useAuth();
+  const activeModel = profile?.preferredModel || 'gemini-3.5-flash-lite';
   const [docs, setDocs] = useState<DocumentRecord[]>([]);
   const [docId, setDocId] = useState('');
   const [language, setLanguage] = useState<'en' | 'ta' | 'bilingual'>('en');
@@ -96,19 +100,31 @@ export function VoiceChatPage() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           question: q,
-          model: 'gemini-helium',
+          model: activeModel,
           language,
           mode: 'voice',
-          documents: docRecord ? [{ id: docRecord.id, title: docRecord.title, extractedText: docRecord.extractedText.slice(0, 26000) }] : [],
-          history: turns.slice(-4).map((t) => ({ role: t.role, content: t.text })),
+          documents: docRecord
+            ? selectRelevantDocumentExcerpts(
+                [{ id: docRecord.id, title: docRecord.title, extractedText: docRecord.extractedText }],
+                q,
+                8000,
+                6
+              )
+            : [],
+          history: turns.slice(-4).map((t) => ({ role: t.role, content: t.text.slice(0, 600) })),
         }),
       });
-      if (!res.ok || !res.body) throw new Error('Voice query failed.');
+      if (!res.ok || !res.body) {
+        const errData = await res.json().catch(() => ({}));
+        throw new Error(errData.error || 'Voice query failed.');
+      }
 
       const reader = res.body.getReader();
       const decoder = new TextDecoder();
       let buffer = '';
       let reply = '';
+      let usedModel = activeModel;
+      let wasCached = false;
       while (true) {
         const { value, done } = await reader.read();
         if (done) break;
@@ -118,14 +134,31 @@ export function VoiceChatPage() {
         for (const p of parts) {
           const line = p.trim();
           if (!line.startsWith('data:')) continue;
-          const evt = JSON.parse(line.slice(5).trim()) as { type: string; text?: string; error?: string };
+          const evt = JSON.parse(line.slice(5).trim()) as {
+            type: string;
+            text?: string;
+            error?: string;
+            model?: string;
+            cached?: boolean;
+            fallbackUsed?: boolean;
+            fallbackReason?: string;
+          };
+          if (evt.type === 'meta' && evt.fallbackUsed && evt.fallbackReason) {
+            showToast(evt.fallbackReason, 'info');
+          }
           if (evt.type === 'delta' && evt.text) reply += evt.text;
+          if (evt.type === 'done') {
+            if (evt.model) usedModel = evt.model;
+            if (evt.cached) wasCached = true;
+          }
           if (evt.type === 'error') throw new Error(evt.error || 'Voice response error.');
         }
       }
       if (reply.trim()) {
         setTurns((prev) => [...prev, { role: 'assistant', text: reply }]);
-        await logUsage('voice', 'gemini-helium', Math.ceil(reply.length / 4) + 200, 900);
+        if (!wasCached) {
+          await logUsage('voice', usedModel, Math.ceil(reply.length / 4) + 200, 900);
+        }
         void speakText(reply);
       }
     } catch (err) {

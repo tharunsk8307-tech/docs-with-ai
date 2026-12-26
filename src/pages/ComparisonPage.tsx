@@ -5,6 +5,7 @@ import { GitCompare, Loader2, Download, Printer } from 'lucide-react';
 import { useToast } from '../components/Toast';
 import { listOwned, listUserDocuments, logUsage, saveComparison } from '../lib/db';
 import { exportAsMarkdown } from '../lib/export';
+import { sampleRepresentativeText } from '../lib/rag';
 import type { ComparisonRecord, DocumentRecord } from '../types';
 
 export function ComparisonPage() {
@@ -36,6 +37,7 @@ export function ComparisonPage() {
   }, []);
 
   const handleCompare = async () => {
+    if (running) return;
     const a = docs.find((d) => d.id === docAId);
     const b = docs.find((d) => d.id === docBId);
     if (!a || !b) {
@@ -49,9 +51,9 @@ export function ComparisonPage() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           docATitle: a.title,
-          docAText: a.extractedText.slice(0, 20000),
+          docAText: sampleRepresentativeText(a.extractedText, 6000),
           docBTitle: b.title,
-          docBText: b.extractedText.slice(0, 20000),
+          docBText: sampleRepresentativeText(b.extractedText, 6000),
         }),
       });
       const data = await res.json();
@@ -68,7 +70,9 @@ export function ComparisonPage() {
       setActive(saved);
       setSentenceDiffs(data.sentenceDiffs || []);
       setHistory((prev) => [saved, ...prev]);
-      await logUsage('compare', 'gemini-helium', data.tokensEstimated || 800, data.latencyMs || 1400);
+      if (!data.cached) {
+        await logUsage('compare', data.model || 'gemini-3.5-flash-lite', data.tokensEstimated || 800, data.latencyMs || 1400);
+      }
       showToast('Comparison report saved.', 'success');
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Unable to compare documents.', 'error');

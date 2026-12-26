@@ -5,6 +5,7 @@ import { BookOpen, Plus, Sparkles, Loader2, Download, Trash2, Save } from 'lucid
 import { useToast } from '../components/Toast';
 import { listOwned, listUserDocuments, logUsage, removeOwned, saveNote, updateNote } from '../lib/db';
 import { exportAsMarkdown, exportAsText, formatTimestamp } from '../lib/export';
+import { sampleRepresentativeText } from '../lib/rag';
 import type { DocumentRecord, StudyNote } from '../types';
 
 export function NotesPage() {
@@ -34,6 +35,7 @@ export function NotesPage() {
   }, []);
 
   const handleGenerate = async () => {
+    if (generating) return;
     const d = docs.find((x) => x.id === genDocId);
     if (!d) {
       showToast('Select a document to generate notes from.', 'info');
@@ -45,7 +47,11 @@ export function NotesPage() {
       const res = await fetch('/api/ai/summarize', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ title: d.title, text: d.extractedText.slice(0, 32000), mode: apiMode }),
+        body: JSON.stringify({
+          title: d.title,
+          text: sampleRepresentativeText(d.extractedText, 10000),
+          mode: apiMode,
+        }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Failed to generate notes.');
@@ -60,7 +66,9 @@ export function NotesPage() {
       setNotes((prev) => [saved, ...prev]);
       setSelected(saved);
       setEditing(false);
-      await logUsage('summary', 'gemini-helium', data.tokensEstimated || 500, data.latencyMs || 800);
+      if (!data.cached) {
+        await logUsage('summary', data.model || 'gemini-3.5-flash-lite', data.tokensEstimated || 500, data.latencyMs || 800);
+      }
       showToast('Study note generated and saved.', 'success');
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Generation failed.', 'error');

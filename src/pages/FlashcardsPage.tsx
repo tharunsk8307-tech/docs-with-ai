@@ -3,6 +3,7 @@ import { useSearchParams } from 'react-router-dom';
 import { Layers, Loader2, ChevronLeft, ChevronRight, RotateCw, Trash2, Sparkles } from 'lucide-react';
 import { useToast } from '../components/Toast';
 import { listOwned, listUserDocuments, logUsage, removeOwned, saveFlashcardDeck, updateFlashcardDeck } from '../lib/db';
+import { sampleRepresentativeText } from '../lib/rag';
 import type { DocumentRecord, FlashcardDeck } from '../types';
 
 export function FlashcardsPage() {
@@ -33,6 +34,7 @@ export function FlashcardsPage() {
   }, []);
 
   const handleGenerate = async () => {
+    if (generating) return;
     const docRecord = docs.find((d) => d.id === docId);
     if (!docRecord) return;
     setGenerating(true);
@@ -42,7 +44,7 @@ export function FlashcardsPage() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           title: docRecord.title,
-          text: docRecord.extractedText.slice(0, 24000),
+          text: sampleRepresentativeText(docRecord.extractedText, 9000),
           count,
           language,
         }),
@@ -60,7 +62,9 @@ export function FlashcardsPage() {
       setActiveDeck(saved);
       setCardIdx(0);
       setFlipped(false);
-      await logUsage('flashcards', 'gemini-helium', data.tokensEstimated || 500, data.latencyMs || 1000);
+      if (!data.cached) {
+        await logUsage('flashcards', data.model || 'gemini-3.5-flash-lite', data.tokensEstimated || 500, data.latencyMs || 1000);
+      }
       showToast('Flashcard deck ready.', 'success');
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Unable to generate flashcards.', 'error');

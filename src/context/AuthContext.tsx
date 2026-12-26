@@ -15,6 +15,7 @@ import {
 import { deleteDoc, doc, getDoc, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
 import { auth, db, googleProvider, handleFirestoreError, OperationType } from '../lib/firebase';
 import { clearDriveAccessToken } from '../lib/googleDrive';
+import { clearDbCache } from '../lib/db';
 import '../lib/nativeBridge';
 import type { PreferredLanguage, ThemeMode, UserProfile } from '../types';
 
@@ -168,7 +169,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
               role: 'user',
               plan: 'free',
               preferredLanguage: 'en' as PreferredLanguage,
-              preferredModel: 'gemini-helium',
+              preferredModel: 'gemini-3.5-flash-lite',
               theme,
               createdAt: serverTimestamp(),
               updatedAt: serverTimestamp(),
@@ -192,7 +193,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
                 role: firebaseUser.email === ADMIN_EMAIL ? 'admin' : 'user',
                 plan: 'free',
                 preferredLanguage: 'en',
-                preferredModel: 'gemini-helium',
+                preferredModel: 'gemini-3.5-flash-lite',
                 theme,
               });
             }
@@ -324,7 +325,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       role: 'user',
       plan: 'free',
       preferredLanguage: 'en' as PreferredLanguage,
-      preferredModel: 'gemini-helium',
+      preferredModel: 'gemini-3.5-flash-lite',
       theme,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
@@ -380,6 +381,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const signOut = async () => {
     clearDriveAccessToken();
+    clearDbCache();
     await firebaseSignOut(auth);
     try {
       window.DocsMindNativeAuth?.clearGoogleSession();
@@ -434,6 +436,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     } catch (err) {
       handleFirestoreError(err, OperationType.DELETE, `users/${user.uid}`);
     }
+    clearDbCache();
     await firebaseSignOut(auth);
     setProfile(null);
   };

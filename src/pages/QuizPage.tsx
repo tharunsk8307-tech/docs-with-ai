@@ -4,6 +4,7 @@ import { HelpCircle, Loader2, CheckCircle2, XCircle, Download, Trash2 } from 'lu
 import { useToast } from '../components/Toast';
 import { listOwned, listUserDocuments, logUsage, removeOwned, saveQuiz, submitQuizAttempt } from '../lib/db';
 import { exportAsMarkdown, formatTimestamp } from '../lib/export';
+import { sampleRepresentativeText } from '../lib/rag';
 import type { DocumentRecord, QuizQuestion, QuizRecord } from '../types';
 
 export function QuizPage() {
@@ -40,6 +41,7 @@ export function QuizPage() {
   };
 
   const handleGenerate = async () => {
+    if (generating) return;
     const selectedDoc = docs.find((d) => d.id === docId);
     if (!selectedDoc) {
       showToast('Select a document first.', 'info');
@@ -52,7 +54,7 @@ export function QuizPage() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           title: selectedDoc.title,
-          text: selectedDoc.extractedText.slice(0, 24000),
+          text: sampleRepresentativeText(selectedDoc.extractedText, 9000),
           difficulty,
           count,
           types,
@@ -74,7 +76,9 @@ export function QuizPage() {
       setQuizzes((prev) => [saved, ...prev]);
       setActiveQuiz(saved);
       setAnswers({});
-      await logUsage('quiz', 'gemini-helium', data.tokensEstimated || 600, data.latencyMs || 1200);
+      if (!data.cached) {
+        await logUsage('quiz', data.model || 'gemini-3.5-flash-lite', data.tokensEstimated || 600, data.latencyMs || 1200);
+      }
       showToast('Quiz generated and saved.', 'success');
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Unable to generate quiz.', 'error');

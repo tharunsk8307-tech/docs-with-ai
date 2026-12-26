@@ -1,10 +1,11 @@
 import { useEffect, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import { GraduationCap, Loader2, BookmarkPlus, Download } from 'lucide-react';
+import { GraduationCap, Loader2, BookmarkPlus, Download, AlertCircle } from 'lucide-react';
 import { useToast } from '../components/Toast';
 import { listUserDocuments, logUsage, saveNote } from '../lib/db';
 import { exportAsMarkdown } from '../lib/export';
+import { extractRelevantExcerpt } from '../lib/rag';
 import type { DocumentRecord } from '../types';
 
 export function AiTutorPage() {
@@ -17,6 +18,7 @@ export function AiTutorPage() {
   const [language, setLanguage] = useState<'en' | 'ta' | 'bilingual'>('en');
   const [loading, setLoading] = useState(false);
   const [lesson, setLesson] = useState('');
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   useEffect(() => {
     listUserDocuments(true)
@@ -27,18 +29,23 @@ export function AiTutorPage() {
   const selectedDoc = docs.find((d) => d.id === docId);
 
   const handleTeach = async () => {
+    if (loading) return;
     if (!topic.trim()) {
       showToast('Enter a topic or question to study.', 'info');
       return;
     }
     setLoading(true);
+    setErrorMsg(null);
     try {
+      const relevantDocText = selectedDoc
+        ? extractRelevantExcerpt(selectedDoc.extractedText, topic, 8000)
+        : '';
       const res = await fetch('/api/ai/tutor', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           topic,
-          documentText: selectedDoc?.extractedText.slice(0, 22000) || '',
+          documentText: relevantDocText,
           documentTitle: selectedDoc?.title || '',
           level,
           style,
@@ -48,9 +55,13 @@ export function AiTutorPage() {
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Tutor request failed.');
       setLesson(data.content);
-      await logUsage('tutor', 'gemini-helium', data.tokensEstimated || 500, data.latencyMs || 800);
+      if (!data.cached) {
+        await logUsage('tutor', data.model || 'gemini-3.5-flash-lite', data.tokensEstimated || 500, data.latencyMs || 800);
+      }
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Unable to generate lesson.', 'error');
+      const msg = err instanceof Error ? err.message : 'Unable to generate lesson.';
+      setErrorMsg(msg);
+      showToast(msg, 'error');
     } finally {
       setLoading(false);
     }
@@ -158,7 +169,16 @@ export function AiTutorPage() {
           </button>
         </div>
 
-        <div className="lg:col-span-8 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 min-h-[420px]">
+        <div className="lg:col-span-8 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 min-h-[420px] space-y-4">
+          {errorMsg && (
+            <div
+              role="alert"
+              className="p-3.5 rounded-lg border border-red-200 dark:border-red-900 bg-red-50 dark:bg-red-950/40 text-sm text-red-700 dark:text-red-300 flex items-start gap-2.5"
+            >
+              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+              <span>{errorMsg}</span>
+            </div>
+          )}
           {lesson ? (
             <div className="space-y-4">
               <div className="flex items-center justify-between gap-2 pb-3 border-b border-slate-200 dark:border-slate-800">

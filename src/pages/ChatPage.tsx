@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
@@ -28,6 +28,7 @@ import {
   updateMessageFeedback,
 } from '../lib/db';
 import { exportAsMarkdown } from '../lib/export';
+import { selectRelevantDocumentExcerpts } from '../lib/rag';
 import { AVAILABLE_MODELS, type ChatMessage, type Citation, type Conversation, type DocumentRecord, type PreferredLanguage } from '../types';
 
 const SUGGESTED_PROMPTS = [
@@ -36,6 +37,97 @@ const SUGGESTED_PROMPTS = [
   'Explain the most complex concept in simple terms with an example.',
   'List potential questions an exam or reviewer might ask about this.',
 ];
+
+interface ChatMessageBubbleProps {
+  message: ChatMessage;
+  onNavigateDoc: (docId: string, pageNumber: number) => void;
+  onCopy: (content: string) => void;
+  onFeedback: (msgId: string, value: 'up' | 'down') => void;
+  onRegenerate: () => void;
+}
+
+const ChatMessageBubble = memo(function ChatMessageBubble({
+  message: m,
+  onNavigateDoc,
+  onCopy,
+  onFeedback,
+  onRegenerate,
+}: ChatMessageBubbleProps) {
+  return (
+    <div className={`flex flex-col ${m.role === 'user' ? 'items-end' : 'items-start'}`}>
+      <div
+        className={`max-w-[85%] rounded-xl px-4 py-3 text-sm ${
+          m.role === 'user'
+            ? 'bg-slate-900 dark:bg-blue-600 text-white'
+            : 'bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100'
+        }`}
+      >
+        {m.role === 'user' ? (
+          <p className="whitespace-pre-wrap">{m.content}</p>
+        ) : (
+          <div className="dm-prose">
+            <ReactMarkdown remarkPlugins={[remarkGfm]}>{m.content}</ReactMarkdown>
+          </div>
+        )}
+      </div>
+
+      {m.role === 'assistant' && (
+        <div className="mt-2 max-w-[85%] space-y-2">
+          {m.citations && m.citations.length > 0 && (
+            <div className="flex flex-wrap gap-2">
+              {m.citations.map((c, idx) => (
+                <button
+                  key={`${c.documentId}_${idx}`}
+                  type="button"
+                  onClick={() => onNavigateDoc(c.documentId, c.pageNumber)}
+                  className="inline-flex items-center gap-1.5 text-xs text-blue-600 dark:text-blue-400 hover:underline"
+                >
+                  <FileText className="w-3 h-3" />
+                  {c.documentTitle} · p.{c.pageNumber} · {c.score}%
+                </button>
+              ))}
+            </div>
+          )}
+          <div className="flex items-center gap-2 text-xs text-slate-400">
+            <button
+              type="button"
+              onClick={() => onCopy(m.content)}
+              className="p-1 hover:text-slate-700 dark:hover:text-slate-200"
+              title="Copy"
+            >
+              <Copy className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => onFeedback(m.id, 'up')}
+              className={`p-1 ${m.feedback === 'up' ? 'text-emerald-600' : 'hover:text-emerald-600'}`}
+              title="Helpful"
+            >
+              <ThumbsUp className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => onFeedback(m.id, 'down')}
+              className={`p-1 ${m.feedback === 'down' ? 'text-red-500' : 'hover:text-red-500'}`}
+              title="Needs improvement"
+            >
+              <ThumbsDown className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={onRegenerate}
+              className="p-1 hover:text-slate-700 dark:hover:text-slate-200"
+              title="Regenerate"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+            </button>
+            <span>{m.model}</span>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+});
 
 export function ChatPage() {
   const { id: routeConvId } = useParams<{ id: string }>();
@@ -49,13 +141,14 @@ export function ChatPage() {
   const [activeConv, setActiveConv] = useState<Conversation | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [selectedDocIds, setSelectedDocIds] = useState<string[]>([]);
-  const [model, setModel] = useState(profile?.preferredModel || 'gemini-helium');
+  const [model, setModel] = useState(profile?.preferredModel || 'gemini-3.5-flash-lite');
   const [language, setLanguage] = useState<PreferredLanguage>(profile?.preferredLanguage || 'en');
   const [input, setInput] = useState('');
   const [streaming, setStreaming] = useState(false);
   const [streamText, setStreamText] = useState('');
   const [streamCitations, setStreamCitations] = useState<Citation[]>([]);
-  const [fallbackNotice, setFallbackNotice] = useState(false);
+  const [fallbackNotice, setFallbackNotice] = useState<string | null>(null);
+  const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
 
@@ -98,8 +191,8 @@ export function ChatPage() {
   }, [routeConvId]);
 
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages, streamText]);
+    bottomRef.current?.scrollIntoView({ behavior: streaming ? 'auto' : 'smooth' });
+  }, [messages, streamText, streaming]);
 
   const activeDocs = useMemo(
     () => docs.filter((d) => selectedDocIds.includes(d.id)),
@@ -118,7 +211,8 @@ export function ChatPage() {
     setMessages([]);
     setStreamText('');
     setStreamCitations([]);
-    setFallbackNotice(false);
+    setFallbackNotice(null);
+    setErrorBanner(null);
     navigate('/chat');
   };
 
@@ -144,46 +238,89 @@ export function ChatPage() {
     const q = questionText.trim();
     if (!q || streaming) return;
 
+    const priorMessages = messages;
+    const tempUserId = `tmp_u_${Date.now()}`;
+    const optimisticUser: ChatMessage = {
+      id: tempUserId,
+      conversationId: activeConv?.id || '',
+      ownerId: profile?.uid || '',
+      role: 'user',
+      content: q,
+      model,
+      tokensUsed: Math.ceil(q.length / 4),
+      citations: [],
+      feedback: 'none',
+      createdAt: new Date(),
+    };
+
+    const nextHistory = [...priorMessages, optimisticUser];
+    const mode = activeDocs.length > 1 ? 'multi' : activeDocs.length === 1 ? 'single' : 'workspace';
+    const currentDocs = activeDocs;
+    const currentModel = model;
+    const currentLang = language;
+
     setInput('');
+    setMessages(nextHistory);
     setStreaming(true);
     setStreamText('');
     setStreamCitations([]);
-    setFallbackNotice(false);
+    setFallbackNotice(null);
+    setErrorBanner(null);
 
-    let conv = activeConv;
+    const controller = new AbortController();
+    abortRef.current = controller;
+
+    // Persist conversation & user message in parallel so AI streaming starts with zero DB wait
+    let convPromise: Promise<Conversation>;
+    if (activeConv) {
+      convPromise = Promise.resolve(activeConv);
+    } else {
+      convPromise = createConversation(
+        q.slice(0, 64),
+        currentDocs.map((d) => d.id),
+        currentDocs.map((d) => d.title),
+        mode,
+        currentModel,
+        currentLang
+      ).then((created) => {
+        setActiveConv(created);
+        setConvs((prev) => [created, ...prev]);
+        return created;
+      });
+    }
+
+    const userPersistPromise = convPromise
+      .then((c) =>
+        addChatMessage(c.id, 'user', q, currentModel, Math.ceil(q.length / 4), [], priorMessages.length + 1).then(
+          (savedUser) => {
+            setMessages((prev) => prev.map((m) => (m.id === tempUserId ? savedUser : m)));
+            return c;
+          }
+        )
+      )
+      .catch((err) => {
+        showToast(err instanceof Error ? err.message : 'Unable to save message.', 'error');
+        return null;
+      });
+
+    let rafId: number | null = null;
     try {
-      if (!conv) {
-        const mode = activeDocs.length > 1 ? 'multi' : activeDocs.length === 1 ? 'single' : 'workspace';
-        conv = await createConversation(
-          q.slice(0, 64),
-          activeDocs.map((d) => d.id),
-          activeDocs.map((d) => d.title),
-          mode,
-          model,
-          language
-        );
-        setActiveConv(conv);
-        setConvs((prev) => [conv!, ...prev]);
-      }
-
-      const userMsg = await addChatMessage(conv.id, 'user', q, model, Math.ceil(q.length / 4), [], messages.length + 1);
-      const nextHistory = [...messages, userMsg];
-      setMessages(nextHistory);
-
-      const controller = new AbortController();
-      abortRef.current = controller;
-
       const res = await fetch('/api/ai/chat/stream', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         signal: controller.signal,
         body: JSON.stringify({
           question: q,
-          model,
-          language,
-          mode: activeDocs.length > 1 ? 'multi' : 'single',
-          documents: activeDocs.map((d) => ({ id: d.id, title: d.title, extractedText: d.extractedText.slice(0, 35000) })),
-          history: nextHistory.slice(-8).map((m) => ({ role: m.role, content: m.content })),
+          model: currentModel,
+          language: currentLang,
+          mode: currentDocs.length > 1 ? 'multi' : 'single',
+          documents: selectRelevantDocumentExcerpts(
+            currentDocs.map((d) => ({ id: d.id, title: d.title, extractedText: d.extractedText })),
+            q,
+            10000,
+            8
+          ),
+          history: nextHistory.slice(-6).map((m) => ({ role: m.role, content: m.content.slice(0, 1000) })),
         }),
       });
 
@@ -199,7 +336,16 @@ export function ChatPage() {
       let citations: Citation[] = [];
       let tokensUsed = 0;
       let latencyMs = 0;
-      let usedModel = model;
+      let usedModel = currentModel;
+      let wasCached = false;
+
+      const scheduleFlush = () => {
+        if (rafId !== null) return;
+        rafId = window.requestAnimationFrame(() => {
+          rafId = null;
+          setStreamText(accumulated);
+        });
+      };
 
       while (true) {
         const { value, done } = await reader.read();
@@ -216,22 +362,33 @@ export function ChatPage() {
               text?: string;
               citations?: Citation[];
               fallbackUsed?: boolean;
+              fallbackReason?: string;
               tokensUsed?: number;
               latencyMs?: number;
               model?: string;
+              cached?: boolean;
               error?: string;
             };
             if (evt.type === 'meta') {
               citations = evt.citations || [];
               setStreamCitations(citations);
-              if (evt.fallbackUsed) setFallbackNotice(true);
+              if (evt.fallbackUsed) {
+                setFallbackNotice(
+                  evt.fallbackReason || `Switched to ${evt.model || 'gemini-3.5-flash-lite'}.`
+                );
+                if (evt.model) setModel(evt.model);
+              }
             } else if (evt.type === 'delta' && evt.text) {
               accumulated += evt.text;
-              setStreamText(accumulated);
+              scheduleFlush();
             } else if (evt.type === 'done') {
-              tokensUsed = evt.tokensUsed || Math.ceil(accumulated.length / 4);
+              tokensUsed = evt.tokensUsed || (evt.cached ? 0 : Math.ceil(accumulated.length / 4));
               latencyMs = evt.latencyMs || 0;
-              usedModel = evt.model || model;
+              usedModel = evt.model || currentModel;
+              wasCached = Boolean(evt.cached);
+              if (evt.fallbackUsed && evt.fallbackReason) {
+                setFallbackNotice(evt.fallbackReason);
+              }
             } else if (evt.type === 'error') {
               throw new Error(evt.error || 'Model streaming error.');
             }
@@ -243,24 +400,57 @@ export function ChatPage() {
         }
       }
 
+      if (rafId !== null) {
+        window.cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+
       if (accumulated.trim()) {
-        const assistantMsg = await addChatMessage(
-          conv.id,
-          'assistant',
-          accumulated,
-          usedModel,
+        const tempAssistantId = `tmp_a_${Date.now()}`;
+        const optimisticAssistant: ChatMessage = {
+          id: tempAssistantId,
+          conversationId: activeConv?.id || '',
+          ownerId: profile?.uid || '',
+          role: 'assistant',
+          content: accumulated,
+          model: usedModel,
           tokensUsed,
           citations,
-          nextHistory.length + 1
-        );
-        setMessages((prev) => [...prev, assistantMsg]);
-        await logUsage('chat', usedModel, tokensUsed, latencyMs);
+          feedback: 'none',
+          createdAt: new Date(),
+        };
+        setMessages((prev) => [...prev, optimisticAssistant]);
+
+        // Persist assistant message & usage in the background so UI unlocks immediately
+        void userPersistPromise.then(async (savedConv) => {
+          if (!savedConv) return;
+          try {
+            const savedAssistant = await addChatMessage(
+              savedConv.id,
+              'assistant',
+              accumulated,
+              usedModel,
+              tokensUsed,
+              citations,
+              nextHistory.length + 1
+            );
+            setMessages((prev) => prev.map((m) => (m.id === tempAssistantId ? savedAssistant : m)));
+            if (!wasCached) {
+              void logUsage('chat', usedModel, tokensUsed, latencyMs);
+            }
+          } catch (err) {
+            showToast(err instanceof Error ? err.message : 'Unable to save assistant response.', 'error');
+          }
+        });
       }
     } catch (err) {
       if ((err as Error).name !== 'AbortError') {
-        showToast(err instanceof Error ? err.message : 'Unable to generate response.', 'error');
+        const msg = err instanceof Error ? err.message : 'Unable to generate response.';
+        setErrorBanner(msg);
+        showToast(msg, 'error');
       }
     } finally {
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
       setStreaming(false);
       setStreamText('');
       setStreamCitations([]);
@@ -268,11 +458,25 @@ export function ChatPage() {
     }
   };
 
-  const handleFeedback = async (msgId: string, value: 'up' | 'down') => {
-    if (!activeConv) return;
+  const handleFeedback = useCallback(async (msgId: string, value: 'up' | 'down') => {
+    if (!activeConv || msgId.startsWith('tmp_')) return;
     await updateMessageFeedback(activeConv.id, msgId, value);
     setMessages((prev) => prev.map((m) => (m.id === msgId ? { ...m, feedback: value } : m)));
-  };
+  }, [activeConv]);
+
+  const handleNavigateDoc = useCallback((docId: string, pageNumber: number) => {
+    navigate(`/documents/${docId}?page=${pageNumber}`);
+  }, [navigate]);
+
+  const handleCopy = useCallback((content: string) => {
+    void navigator.clipboard.writeText(content);
+    showToast('Copied response.', 'success');
+  }, [showToast]);
+
+  const handleRegenerate = useCallback(() => {
+    const prevUser = [...messages].reverse().find((x) => x.role === 'user');
+    if (prevUser) void sendQuestion(prevUser.content);
+  }, [messages, sendQuestion]);
 
   const handleExportChat = () => {
     if (messages.length === 0) return;
@@ -372,7 +576,7 @@ export function ChatPage() {
             </select>
             {fallbackNotice && (
               <span className="text-xs text-amber-600 dark:text-amber-400">
-                Local Ollama offline · fell back to Gemini Helium
+                {fallbackNotice}
               </span>
             )}
           </div>
@@ -386,6 +590,12 @@ export function ChatPage() {
             </button>
           )}
         </div>
+
+        {errorBanner && (
+          <div role="alert" className="mx-4 mt-3 px-3 py-2 rounded-lg border border-red-200 dark:border-red-900 bg-red-50 dark:bg-red-950/40 text-xs text-red-700 dark:text-red-300">
+            {errorBanner}
+          </div>
+        )}
 
         {/* Messages */}
         <div className="flex-1 overflow-y-auto p-5 space-y-6">
@@ -418,84 +628,14 @@ export function ChatPage() {
           ) : (
             <>
               {messages.map((m) => (
-                <div key={m.id} className={`flex flex-col ${m.role === 'user' ? 'items-end' : 'items-start'}`}>
-                  <div
-                    className={`max-w-[85%] rounded-xl px-4 py-3 text-sm ${
-                      m.role === 'user'
-                        ? 'bg-slate-900 dark:bg-blue-600 text-white'
-                        : 'bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100'
-                    }`}
-                  >
-                    {m.role === 'user' ? (
-                      <p className="whitespace-pre-wrap">{m.content}</p>
-                    ) : (
-                      <div className="dm-prose">
-                        <ReactMarkdown remarkPlugins={[remarkGfm]}>{m.content}</ReactMarkdown>
-                      </div>
-                    )}
-                  </div>
-
-                  {m.role === 'assistant' && (
-                    <div className="mt-2 max-w-[85%] space-y-2">
-                      {m.citations && m.citations.length > 0 && (
-                        <div className="flex flex-wrap gap-2">
-                          {m.citations.map((c, idx) => (
-                            <button
-                              key={`${c.documentId}_${idx}`}
-                              type="button"
-                              onClick={() => navigate(`/documents/${c.documentId}?page=${c.pageNumber}`)}
-                              className="inline-flex items-center gap-1.5 text-xs text-blue-600 dark:text-blue-400 hover:underline"
-                            >
-                              <FileText className="w-3 h-3" />
-                              {c.documentTitle} · p.{c.pageNumber} · {c.score}%
-                            </button>
-                          ))}
-                        </div>
-                      )}
-                      <div className="flex items-center gap-2 text-xs text-slate-400">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            void navigator.clipboard.writeText(m.content);
-                            showToast('Copied response.', 'success');
-                          }}
-                          className="p-1 hover:text-slate-700 dark:hover:text-slate-200"
-                          title="Copy"
-                        >
-                          <Copy className="w-3.5 h-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => void handleFeedback(m.id, 'up')}
-                          className={`p-1 ${m.feedback === 'up' ? 'text-emerald-600' : 'hover:text-emerald-600'}`}
-                          title="Helpful"
-                        >
-                          <ThumbsUp className="w-3.5 h-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => void handleFeedback(m.id, 'down')}
-                          className={`p-1 ${m.feedback === 'down' ? 'text-red-500' : 'hover:text-red-500'}`}
-                          title="Needs improvement"
-                        >
-                          <ThumbsDown className="w-3.5 h-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const prevUser = [...messages].reverse().find((x) => x.role === 'user');
-                            if (prevUser) void sendQuestion(prevUser.content);
-                          }}
-                          className="p-1 hover:text-slate-700 dark:hover:text-slate-200"
-                          title="Regenerate"
-                        >
-                          <RotateCcw className="w-3.5 h-3.5" />
-                        </button>
-                        <span>{m.model}</span>
-                      </div>
-                    </div>
-                  )}
-                </div>
+                <ChatMessageBubble
+                  key={m.id}
+                  message={m}
+                  onNavigateDoc={handleNavigateDoc}
+                  onCopy={handleCopy}
+                  onFeedback={handleFeedback}
+                  onRegenerate={handleRegenerate}
+                />
               ))}
 
               {streaming && (

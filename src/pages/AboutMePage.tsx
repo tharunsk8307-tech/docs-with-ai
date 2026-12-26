@@ -202,7 +202,7 @@ export function AboutMePage() {
   const [organization, setOrganization] = useState(profile?.organization || '');
   const [studyFocus, setStudyFocus] = useState(profile?.studyFocus || '');
   const [bio, setBio] = useState(profile?.bio || '');
-  const [preferredModel, setPreferredModel] = useState(profile?.preferredModel || 'gemini-helium');
+  const [preferredModel, setPreferredModel] = useState(profile?.preferredModel || 'gemini-3.5-flash-lite');
   const [preferredLanguage, setPreferredLanguage] = useState<PreferredLanguage>(profile?.preferredLanguage || 'en');
   const [saving, setSaving] = useState(false);
 
@@ -228,7 +228,7 @@ export function AboutMePage() {
     setOrganization(profile?.organization || '');
     setStudyFocus(profile?.studyFocus || '');
     setBio(profile?.bio || '');
-    setPreferredModel(profile?.preferredModel || 'gemini-helium');
+    setPreferredModel(profile?.preferredModel || 'gemini-3.5-flash-lite');
     setPreferredLanguage(profile?.preferredLanguage || 'en');
   }, [profile, user]);
 

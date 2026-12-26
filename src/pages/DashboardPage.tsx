@@ -17,6 +17,7 @@ import {
 import { useAuth } from '../context/AuthContext';
 import { listAnnouncements, listConversations, listOwned, listUserDocuments } from '../lib/db';
 import { formatBytes, formatTimestamp } from '../lib/export';
+import { SkeletonBlock, TableRowSkeleton } from '../components/Skeletons';
 import type { Announcement, Conversation, DocumentRecord, FlashcardDeck, QuizRecord, StudyNote } from '../types';
 
 export function DashboardPage() {
@@ -101,6 +102,8 @@ export function DashboardPage() {
           src="/src/assets/images/documind_workspace_banner_1797697188584.jpg"
           alt="Minimalist matte slate and frosted glass planes"
           referrerPolicy="no-referrer"
+          decoding="async"
+          fetchPriority="high"
           className="absolute inset-0 w-full h-full object-cover opacity-80"
         />
         <div className="absolute inset-0 bg-gradient-to-r from-slate-950/90 via-slate-950/75 to-slate-950/40" />
@@ -138,18 +141,27 @@ export function DashboardPage() {
       {/* Metrics Strip */}
       <section className="grid grid-cols-2 lg:grid-cols-4 gap-4">
         {[
-          { label: 'Active documents', value: loading ? '—' : docs.length.toLocaleString(), sub: formatBytes(totalBytes) },
-          { label: 'Indexed words', value: loading ? '—' : totalWords.toLocaleString(), sub: 'Searchable chunks' },
-          { label: 'Chat sessions', value: loading ? '—' : convs.length.toLocaleString(), sub: 'Grounded history' },
-          { label: 'Study assets', value: loading ? '—' : (notes.length + quizzes.length + decks.length).toLocaleString(), sub: `${quizzes.length} quizzes · ${notes.length} notes` },
+          { label: 'Active documents', value: docs.length.toLocaleString(), sub: formatBytes(totalBytes) },
+          { label: 'Indexed words', value: totalWords.toLocaleString(), sub: 'Searchable chunks' },
+          { label: 'Chat sessions', value: convs.length.toLocaleString(), sub: 'Grounded history' },
+          { label: 'Study assets', value: (notes.length + quizzes.length + decks.length).toLocaleString(), sub: `${quizzes.length} quizzes · ${notes.length} notes` },
         ].map((metric) => (
           <div
             key={metric.label}
-            className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-1"
+            className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-1.5"
           >
             <div className="text-xs font-medium text-slate-500 dark:text-slate-400">{metric.label}</div>
-            <div className="font-display text-2xl font-bold text-slate-900 dark:text-white tabular-nums">{metric.value}</div>
-            <div className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">{metric.sub}</div>
+            {loading ? (
+              <>
+                <SkeletonBlock className="h-7 w-16" />
+                <SkeletonBlock className="h-3.5 w-24" />
+              </>
+            ) : (
+              <>
+                <div className="font-display text-2xl font-bold text-slate-900 dark:text-white tabular-nums">{metric.value}</div>
+                <div className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">{metric.sub}</div>
+              </>
+            )}
           </div>
         ))}
       </section>
@@ -166,11 +178,7 @@ export function DashboardPage() {
 
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
           {loading ? (
-            <div className="divide-y divide-slate-200 dark:divide-slate-800">
-              {[1, 2, 3].map((k) => (
-                <div key={k} className="p-4 h-14 animate-pulse bg-slate-50/60 dark:bg-slate-900" />
-              ))}
-            </div>
+            <TableRowSkeleton rows={4} />
           ) : recentDocs.length === 0 ? (
             <div className="p-10 text-center space-y-3">
               <FileText className="w-8 h-8 text-slate-400 mx-auto" />

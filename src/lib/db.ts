@@ -9,9 +9,11 @@ import {
   query,
   serverTimestamp,
   setDoc,
+  startAfter,
   updateDoc,
   where,
   writeBatch,
+  type QueryDocumentSnapshot,
 } from 'firebase/firestore';
 import { auth, db, handleFirestoreError, OperationType } from './firebase';
 import type {
@@ -46,6 +48,59 @@ function requireUid(): string {
   const uid = auth.currentUser?.uid;
   if (!uid) throw new Error('Authentication required.');
   return uid;
+}
+
+const READ_CACHE_TTL_MS = 30_000;
+const readCache = new Map<string, { value: unknown; expiresAt: number }>();
+const inFlightReads = new Map<string, Promise<unknown>>();
+let cachedCacheUid = '';
+let docOrderByIndexUnavailable = false;
+
+function ensureCacheOwner(uid: string): void {
+  if (cachedCacheUid !== uid) {
+    readCache.clear();
+    inFlightReads.clear();
+    cachedCacheUid = uid;
+  }
+}
+
+export function clearDbCache(): void {
+  readCache.clear();
+  inFlightReads.clear();
+  cachedCacheUid = '';
+}
+
+function invalidateDbCache(...prefixes: string[]): void {
+  for (const key of Array.from(readCache.keys())) {
+    if (prefixes.some((p) => key.startsWith(p))) {
+      readCache.delete(key);
+    }
+  }
+}
+
+async function cachedRead<T>(key: string, fetcher: () => Promise<T>, ttlMs = READ_CACHE_TTL_MS): Promise<T> {
+  const uid = auth.currentUser?.uid || '';
+  if (uid) ensureCacheOwner(uid);
+  const fullKey = `${uid}:${key}`;
+  const now = Date.now();
+  const hit = readCache.get(fullKey);
+  if (hit && hit.expiresAt > now) {
+    return hit.value as T;
+  }
+  const existingFlight = inFlightReads.get(fullKey);
+  if (existingFlight) {
+    return existingFlight as Promise<T>;
+  }
+  const promise = fetcher()
+    .then((result) => {
+      readCache.set(fullKey, { value: result, expiresAt: Date.now() + ttlMs });
+      return result;
+    })
+    .finally(() => {
+      inFlightReads.delete(fullKey);
+    });
+  inFlightReads.set(fullKey, promise);
+  return promise;
 }
 
 export async function logAudit(
@@ -122,47 +177,77 @@ export async function createNotification(
 }
 
 // ---------- Documents ----------
-export async function listUserDocuments(includeShared = true): Promise<DocumentRecord[]> {
+export interface DocumentPageResult {
+  docs: DocumentRecord[];
+  lastCursor: QueryDocumentSnapshot | null;
+  hasMore: boolean;
+}
+
+async function fetchOwnedDocuments(uid: string, pageSize: number, cursor: QueryDocumentSnapshot | null = null): Promise<{ docs: DocumentRecord[]; lastCursor: QueryDocumentSnapshot | null; hasMore: boolean }> {
+  if (!docOrderByIndexUnavailable) {
+    try {
+      const ownedQ = cursor
+        ? query(collection(db, 'documents'), where('ownerId', '==', uid), orderBy('updatedAt', 'desc'), startAfter(cursor), limit(pageSize))
+        : query(collection(db, 'documents'), where('ownerId', '==', uid), orderBy('updatedAt', 'desc'), limit(pageSize));
+      const snap = await getDocs(ownedQ);
+      return {
+        docs: snap.docs.map((d) => d.data() as DocumentRecord),
+        lastCursor: snap.docs.length > 0 ? snap.docs[snap.docs.length - 1] : null,
+        hasMore: snap.docs.length === pageSize,
+      };
+    } catch {
+      docOrderByIndexUnavailable = true;
+    }
+  }
+
+  const simpleQ = cursor
+    ? query(collection(db, 'documents'), where('ownerId', '==', uid), startAfter(cursor), limit(pageSize))
+    : query(collection(db, 'documents'), where('ownerId', '==', uid), limit(pageSize));
+  const snap = await getDocs(simpleQ);
+  return {
+    docs: snap.docs.map((d) => d.data() as DocumentRecord),
+    lastCursor: snap.docs.length > 0 ? snap.docs[snap.docs.length - 1] : null,
+    hasMore: snap.docs.length === pageSize,
+  };
+}
+
+export async function listUserDocumentsPage(
+  pageSize = 25,
+  cursor: QueryDocumentSnapshot | null = null,
+  includeShared = true
+): Promise<DocumentPageResult> {
   const uid = requireUid();
   const email = auth.currentUser?.email || '';
-  const results = new Map<string, DocumentRecord>();
+  const shouldFetchShared = !cursor && includeShared && Boolean(email) && Boolean(auth.currentUser?.emailVerified);
 
   try {
-    const ownedQ = query(
-      collection(db, 'documents'),
-      where('ownerId', '==', uid),
-      orderBy('updatedAt', 'desc'),
-      limit(100)
-    );
-    const snap = await getDocs(ownedQ);
-    snap.forEach((d) => results.set(d.id, d.data() as DocumentRecord));
+    const [ownedPage, sharedDocs] = await Promise.all([
+      fetchOwnedDocuments(uid, pageSize, cursor),
+      shouldFetchShared
+        ? getDocs(query(collection(db, 'documents'), where('sharedWithEmails', 'array-contains', email), limit(25)))
+            .then((s) => s.docs.map((d) => d.data() as DocumentRecord))
+            .catch(() => [] as DocumentRecord[])
+        : Promise.resolve([] as DocumentRecord[]),
+    ]);
+    const results = new Map<string, DocumentRecord>();
+    ownedPage.docs.forEach((d) => results.set(d.id, d));
+    sharedDocs.forEach((d) => results.set(d.id, d));
+    return {
+      docs: Array.from(results.values()),
+      lastCursor: ownedPage.lastCursor,
+      hasMore: ownedPage.hasMore,
+    };
   } catch (err) {
-    // Fallback without orderBy if composite index is pending
-    try {
-      const simpleQ = query(collection(db, 'documents'), where('ownerId', '==', uid), limit(100));
-      const snap = await getDocs(simpleQ);
-      snap.forEach((d) => results.set(d.id, d.data() as DocumentRecord));
-    } catch (inner) {
-      handleFirestoreError(inner, OperationType.LIST, 'documents');
-    }
-    void err;
+    handleFirestoreError(err, OperationType.LIST, 'documents');
   }
+}
 
-  if (includeShared && email && auth.currentUser?.emailVerified) {
-    try {
-      const sharedQ = query(
-        collection(db, 'documents'),
-        where('sharedWithEmails', 'array-contains', email),
-        limit(50)
-      );
-      const snap = await getDocs(sharedQ);
-      snap.forEach((d) => results.set(d.id, d.data() as DocumentRecord));
-    } catch {
-      // Skip shared query error gracefully if unindexed
-    }
-  }
-
-  return Array.from(results.values());
+export async function listUserDocuments(includeShared = true, maxOwned = 40): Promise<DocumentRecord[]> {
+  const uid = requireUid();
+  return cachedRead(`${uid}:docs:${includeShared ? '1' : '0'}:${maxOwned}`, async () => {
+    const page = await listUserDocumentsPage(maxOwned, null, includeShared);
+    return page.docs;
+  });
 }
 
 export async function getDocumentById(docId: string): Promise<DocumentRecord | null> {
@@ -224,6 +309,7 @@ export async function saveDocumentWithChunks(
       });
     });
     if (chunks.length > 0) await batch.commit();
+    invalidateDbCache(`${uid}:docs:`);
     await logAudit('document.upload', 'document', id, `Uploaded ${payload.fileName}`);
     await createNotification('Document Ready', `${payload.title} processed (${payload.wordCount} words).`, 'upload', `/documents/${id}`);
     return payload as unknown as DocumentRecord;
@@ -255,6 +341,7 @@ export async function updateDocumentFields(
     if (updates.ocrApplied !== undefined) clean.ocrApplied = Boolean(updates.ocrApplied);
     if (updates.classification !== undefined) clean.classification = clampStr(updates.classification, 80);
     await updateDoc(doc(db, 'documents', docId), clean);
+    invalidateDbCache(`${auth.currentUser?.uid || ''}:docs:`);
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, `documents/${docId}`);
   }
@@ -263,6 +350,7 @@ export async function updateDocumentFields(
 export async function deleteDocumentPermanently(docId: string): Promise<void> {
   try {
     await deleteDoc(doc(db, 'documents', docId));
+    invalidateDbCache(`${auth.currentUser?.uid || ''}:docs:`);
     await logAudit('document.delete', 'document', docId, 'Permanently deleted document');
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, `documents/${docId}`);
@@ -332,15 +420,17 @@ export async function toggleCommentResolved(docId: string, commentId: string, re
 }
 
 // ---------- Conversations & Messages ----------
-export async function listConversations(): Promise<Conversation[]> {
+export async function listConversations(maxItems = 30): Promise<Conversation[]> {
   const uid = requireUid();
-  try {
-    const q = query(collection(db, 'conversations'), where('ownerId', '==', uid), limit(60));
-    const snap = await getDocs(q);
-    return snap.docs.map((d) => d.data() as Conversation);
-  } catch (err) {
-    handleFirestoreError(err, OperationType.LIST, 'conversations');
-  }
+  return cachedRead(`${uid}:convs:${maxItems}`, async () => {
+    try {
+      const q = query(collection(db, 'conversations'), where('ownerId', '==', uid), limit(maxItems));
+      const snap = await getDocs(q);
+      return snap.docs.map((d) => d.data() as Conversation);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.LIST, 'conversations');
+    }
+  });
 }
 
 export async function createConversation(
@@ -368,6 +458,7 @@ export async function createConversation(
   };
   try {
     await setDoc(doc(db, 'conversations', id), payload);
+    invalidateDbCache(`${uid}:convs:`);
     return payload as unknown as Conversation;
   } catch (err) {
     handleFirestoreError(err, OperationType.CREATE, `conversations/${id}`);
@@ -445,21 +536,24 @@ export async function updateMessageFeedback(convId: string, msgId: string, feedb
 export async function deleteConversation(convId: string): Promise<void> {
   try {
     await deleteDoc(doc(db, 'conversations', convId));
+    invalidateDbCache(`${auth.currentUser?.uid || ''}:convs:`);
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, `conversations/${convId}`);
   }
 }
 
 // ---------- Generic Owned Collection Helpers ----------
-export async function listOwned<T>(colName: string, maxItems = 60): Promise<T[]> {
+export async function listOwned<T>(colName: string, maxItems = 30): Promise<T[]> {
   const uid = requireUid();
-  try {
-    const q = query(collection(db, colName), where('ownerId', '==', uid), limit(maxItems));
-    const snap = await getDocs(q);
-    return snap.docs.map((d) => d.data() as T);
-  } catch (err) {
-    handleFirestoreError(err, OperationType.LIST, colName);
-  }
+  return cachedRead(`${uid}:col:${colName}:${maxItems}`, async () => {
+    try {
+      const q = query(collection(db, colName), where('ownerId', '==', uid), limit(maxItems));
+      const snap = await getDocs(q);
+      return snap.docs.map((d) => d.data() as T);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.LIST, colName);
+    }
+  });
 }
 
 export async function saveNote(input: Omit<StudyNote, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>): Promise<StudyNote> {
@@ -622,20 +716,23 @@ export async function saveComparison(input: Omit<ComparisonRecord, 'id' | 'owner
 }
 
 // ---------- Notifications ----------
-export async function listNotifications(): Promise<NotificationItem[]> {
+export async function listNotifications(maxItems = 30): Promise<NotificationItem[]> {
   const uid = requireUid();
-  try {
-    const q = query(collection(db, 'notifications'), where('userId', '==', uid), limit(60));
-    const snap = await getDocs(q);
-    return snap.docs.map((d) => d.data() as NotificationItem);
-  } catch (err) {
-    handleFirestoreError(err, OperationType.LIST, 'notifications');
-  }
+  return cachedRead(`${uid}:notifs:${maxItems}`, async () => {
+    try {
+      const q = query(collection(db, 'notifications'), where('userId', '==', uid), limit(maxItems));
+      const snap = await getDocs(q);
+      return snap.docs.map((d) => d.data() as NotificationItem);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.LIST, 'notifications');
+    }
+  });
 }
 
 export async function markNotificationRead(id: string): Promise<void> {
   try {
     await updateDoc(doc(db, 'notifications', id), { isRead: true });
+    invalidateDbCache(`${auth.currentUser?.uid || ''}:notifs:`);
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, `notifications/${id}`);
   }
@@ -645,18 +742,23 @@ export async function markNotificationRead(id: string): Promise<void> {
 export async function listInvitations(): Promise<InvitationItem[]> {
   const uid = requireUid();
   const email = auth.currentUser?.email || '';
-  const map = new Map<string, InvitationItem>();
-  try {
-    const sent = await getDocs(query(collection(db, 'invitations'), where('inviterId', '==', uid), limit(40)));
-    sent.forEach((d) => map.set(d.id, d.data() as InvitationItem));
-    if (email && auth.currentUser?.emailVerified) {
-      const recv = await getDocs(query(collection(db, 'invitations'), where('inviteeEmail', '==', email), limit(40)));
-      recv.forEach((d) => map.set(d.id, d.data() as InvitationItem));
+  const shouldFetchRecv = Boolean(email) && Boolean(auth.currentUser?.emailVerified);
+  return cachedRead(`${uid}:invs:${shouldFetchRecv ? '1' : '0'}`, async () => {
+    const map = new Map<string, InvitationItem>();
+    try {
+      const [sent, recv] = await Promise.all([
+        getDocs(query(collection(db, 'invitations'), where('inviterId', '==', uid), limit(25))),
+        shouldFetchRecv
+          ? getDocs(query(collection(db, 'invitations'), where('inviteeEmail', '==', email), limit(25)))
+          : Promise.resolve(null),
+      ]);
+      sent.forEach((d) => map.set(d.id, d.data() as InvitationItem));
+      recv?.forEach((d) => map.set(d.id, d.data() as InvitationItem));
+    } catch (err) {
+      handleFirestoreError(err, OperationType.LIST, 'invitations');
     }
-  } catch (err) {
-    handleFirestoreError(err, OperationType.LIST, 'invitations');
-  }
-  return Array.from(map.values());
+    return Array.from(map.values());
+  });
 }
 
 export async function createInvitation(
@@ -697,41 +799,48 @@ export async function updateInvitationStatus(id: string, status: InvitationItem[
 // ---------- Usage & Audit ----------
 export async function listUsageRecords(isAdminView = false): Promise<UsageRecord[]> {
   const uid = requireUid();
-  try {
-    const q = isAdminView
-      ? query(collection(db, 'usageRecords'), limit(150))
-      : query(collection(db, 'usageRecords'), where('userId', '==', uid), limit(120));
-    const snap = await getDocs(q);
-    return snap.docs.map((d) => d.data() as UsageRecord);
-  } catch {
-    return [];
-  }
+  return cachedRead(`${uid}:usage:${isAdminView ? 'adm' : 'usr'}`, async () => {
+    try {
+      const q = isAdminView
+        ? query(collection(db, 'usageRecords'), limit(100))
+        : query(collection(db, 'usageRecords'), where('userId', '==', uid), limit(60));
+      const snap = await getDocs(q);
+      return snap.docs.map((d) => d.data() as UsageRecord);
+    } catch {
+      return [];
+    }
+  });
 }
 
 export async function listAuditLogs(isAdminView = false): Promise<AuditLog[]> {
   const uid = requireUid();
-  try {
-    const q = isAdminView
-      ? query(collection(db, 'auditLogs'), limit(100))
-      : query(collection(db, 'auditLogs'), where('userId', '==', uid), limit(60));
-    const snap = await getDocs(q);
-    return snap.docs.map((d) => d.data() as AuditLog);
-  } catch {
-    return [];
-  }
+  return cachedRead(`${uid}:audit:${isAdminView ? 'adm' : 'usr'}`, async () => {
+    try {
+      const q = isAdminView
+        ? query(collection(db, 'auditLogs'), limit(60))
+        : query(collection(db, 'auditLogs'), where('userId', '==', uid), limit(40));
+      const snap = await getDocs(q);
+      return snap.docs.map((d) => d.data() as AuditLog);
+    } catch {
+      return [];
+    }
+  });
 }
 
 // ---------- Announcements ----------
 export async function listAnnouncements(includeInactive = false): Promise<Announcement[]> {
-  try {
-    const q = includeInactive
-      ? query(collection(db, 'announcements'), limit(30))
-      : query(collection(db, 'announcements'), where('active', '==', true), limit(10));
-    const snap = await getDocs(q);
-    return snap.docs.map((d) => d.data() as Announcement);
-  } catch {
-    return [];
-  }
+  const uid = auth.currentUser?.uid || 'anon';
+  return cachedRead(`${uid}:ann:${includeInactive ? 'all' : 'act'}`, async () => {
+    try {
+      const q = includeInactive
+        ? query(collection(db, 'announcements'), limit(20))
+        : query(collection(db, 'announcements'), where('active', '==', true), limit(5));
+      const snap = await getDocs(q);
+      return snap.docs.map((d) => d.data() as Announcement);
+    } catch {
+      return [];
+    }
+  }, 60_000);
 }
 
 export async function createAnnouncement(title: string, message: string, severity: 'info' | 'warning'): Promise<Announcement> {

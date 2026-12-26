@@ -25,6 +25,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../components/Toast';
+import { sampleRepresentativeText } from '../lib/rag';
 import {
   addDocumentComment,
   getDocumentById,
@@ -136,7 +137,7 @@ export function DocumentDetailPage() {
   }, [findQuery, docRecord?.extractedText]);
 
   const generateSummary = async () => {
-    if (!docRecord) return;
+    if (!docRecord || generating) return;
     setGenerating(true);
     try {
       const res = await fetch('/api/ai/summarize', {
@@ -144,7 +145,7 @@ export function DocumentDetailPage() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           title: docRecord.title,
-          text: docRecord.extractedText,
+          text: sampleRepresentativeText(docRecord.extractedText, 10000),
           mode: summaryMode,
           language: summaryLang,
         }),
@@ -152,7 +153,9 @@ export function DocumentDetailPage() {
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Summary failed.');
       setAiOutput(data.content);
-      await logUsage('summary', data.model || 'gemini-helium', data.tokensEstimated || 400, data.latencyMs || 600);
+      if (!data.cached) {
+        await logUsage('summary', data.model || 'gemini-3.5-flash-lite', data.tokensEstimated || 400, data.latencyMs || 600);
+      }
       if (docRecord.ownerId === user?.uid && summaryMode === 'short') {
         await updateDocumentFields(docRecord.id, { summary: data.content.slice(0, 11000) });
       }
@@ -181,7 +184,7 @@ export function DocumentDetailPage() {
   };
 
   const handleTranslate = async () => {
-    if (!currentPage.content) return;
+    if (!currentPage.content || translating) return;
     setTranslating(true);
     try {
       const res = await fetch('/api/ai/translate', {
