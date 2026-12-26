@@ -2,14 +2,17 @@ import { useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { HelpCircle, Loader2, CheckCircle2, XCircle, Download, Trash2 } from 'lucide-react';
 import { useToast } from '../components/Toast';
+import { useAuth } from '../context/AuthContext';
 import { listOwned, listUserDocuments, logUsage, removeOwned, saveQuiz, submitQuizAttempt } from '../lib/db';
 import { exportAsMarkdown, formatTimestamp } from '../lib/export';
 import { sampleRepresentativeText } from '../lib/rag';
+import { getOllamaRequestFields } from '../lib/ollama';
 import type { DocumentRecord, QuizQuestion, QuizRecord } from '../types';
 
 export function QuizPage() {
   const [searchParams] = useSearchParams();
   const { showToast } = useToast();
+  const { profile } = useAuth();
 
   const [docs, setDocs] = useState<DocumentRecord[]>([]);
   const [quizzes, setQuizzes] = useState<QuizRecord[]>([]);
@@ -59,10 +62,13 @@ export function QuizPage() {
           count,
           types,
           language,
+          model: profile?.preferredModel || 'gemini-3.5-flash-lite',
+          ...getOllamaRequestFields(),
         }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Quiz generation failed.');
+      if (data.fallbackUsed && data.fallbackReason) showToast(data.fallbackReason, 'info');
       const saved = await saveQuiz({
         documentId: selectedDoc.id,
         documentTitle: selectedDoc.title,

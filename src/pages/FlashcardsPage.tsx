@@ -2,13 +2,16 @@ import { useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { Layers, Loader2, ChevronLeft, ChevronRight, RotateCw, Trash2, Sparkles } from 'lucide-react';
 import { useToast } from '../components/Toast';
+import { useAuth } from '../context/AuthContext';
 import { listOwned, listUserDocuments, logUsage, removeOwned, saveFlashcardDeck, updateFlashcardDeck } from '../lib/db';
 import { sampleRepresentativeText } from '../lib/rag';
+import { getOllamaRequestFields } from '../lib/ollama';
 import type { DocumentRecord, FlashcardDeck } from '../types';
 
 export function FlashcardsPage() {
   const [searchParams] = useSearchParams();
   const { showToast } = useToast();
+  const { profile } = useAuth();
 
   const [docs, setDocs] = useState<DocumentRecord[]>([]);
   const [decks, setDecks] = useState<FlashcardDeck[]>([]);
@@ -47,10 +50,13 @@ export function FlashcardsPage() {
           text: sampleRepresentativeText(docRecord.extractedText, 9000),
           count,
           language,
+          model: profile?.preferredModel || 'gemini-3.5-flash-lite',
+          ...getOllamaRequestFields(),
         }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Flashcard generation failed.');
+      if (data.fallbackUsed && data.fallbackReason) showToast(data.fallbackReason, 'info');
       const saved = await saveFlashcardDeck({
         documentId: docRecord.id,
         documentTitle: docRecord.title,

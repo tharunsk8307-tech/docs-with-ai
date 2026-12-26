@@ -3,13 +3,16 @@ import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { BookOpen, Plus, Sparkles, Loader2, Download, Trash2, Save } from 'lucide-react';
 import { useToast } from '../components/Toast';
+import { useAuth } from '../context/AuthContext';
 import { listOwned, listUserDocuments, logUsage, removeOwned, saveNote, updateNote } from '../lib/db';
 import { exportAsMarkdown, exportAsText, formatTimestamp } from '../lib/export';
 import { sampleRepresentativeText } from '../lib/rag';
+import { getOllamaRequestFields } from '../lib/ollama';
 import type { DocumentRecord, StudyNote } from '../types';
 
 export function NotesPage() {
   const { showToast } = useToast();
+  const { profile } = useAuth();
   const [docs, setDocs] = useState<DocumentRecord[]>([]);
   const [notes, setNotes] = useState<StudyNote[]>([]);
   const [selected, setSelected] = useState<StudyNote | null>(null);
@@ -51,10 +54,13 @@ export function NotesPage() {
           title: d.title,
           text: sampleRepresentativeText(d.extractedText, 10000),
           mode: apiMode,
+          model: profile?.preferredModel || 'gemini-3.5-flash-lite',
+          ...getOllamaRequestFields(),
         }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Failed to generate notes.');
+      if (data.fallbackUsed && data.fallbackReason) showToast(data.fallbackReason, 'info');
       const saved = await saveNote({
         documentId: d.id,
         documentTitle: d.title,

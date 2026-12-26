@@ -24,6 +24,7 @@ import {
   Network,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { getOllamaRequestFields } from '../lib/ollama';
 import { useToast } from '../components/Toast';
 import { sampleRepresentativeText } from '../lib/rag';
 import {
@@ -67,7 +68,7 @@ export function DocumentDetailPage() {
   const { id } = useParams<{ id: string }>();
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
-  const { user } = useAuth();
+  const { user, profile } = useAuth();
   const { showToast } = useToast();
 
   const [docRecord, setDocRecord] = useState<DocumentRecord | null>(null);
@@ -148,10 +149,13 @@ export function DocumentDetailPage() {
           text: sampleRepresentativeText(docRecord.extractedText, 10000),
           mode: summaryMode,
           language: summaryLang,
+          model: profile?.preferredModel || 'gemini-3.5-flash-lite',
+          ...getOllamaRequestFields(),
         }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Summary failed.');
+      if (data.fallbackUsed && data.fallbackReason) showToast(data.fallbackReason, 'info');
       setAiOutput(data.content);
       if (!data.cached) {
         await logUsage('summary', data.model || 'gemini-3.5-flash-lite', data.tokensEstimated || 400, data.latencyMs || 600);
@@ -190,10 +194,16 @@ export function DocumentDetailPage() {
       const res = await fetch('/api/ai/translate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text: currentPage.content.slice(0, 6000), targetLanguage: targetLang }),
+        body: JSON.stringify({
+          text: currentPage.content.slice(0, 6000),
+          targetLanguage: targetLang,
+          model: profile?.preferredModel || 'gemini-3.5-flash-lite',
+          ...getOllamaRequestFields(),
+        }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Translation failed.');
+      if (data.fallbackUsed && data.fallbackReason) showToast(data.fallbackReason, 'info');
       setTranslatedText(data.translated);
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Translation error.', 'error');

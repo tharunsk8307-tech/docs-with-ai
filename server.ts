@@ -51,6 +51,18 @@ function getModelExhaustedRemainingSec(model: string): number | null {
   return Math.ceil(remainingMs / 1000);
 }
 
+function isOllamaModelId(modelId?: string): boolean {
+  if (!modelId) return false;
+  return modelId.startsWith('ollama-') || modelId.startsWith('ollama:');
+}
+
+function mapOllamaModelName(modelId: string): string {
+  if (modelId.startsWith('ollama:')) return modelId.slice('ollama:'.length).trim() || 'llama3';
+  if (modelId === 'ollama-qwen2') return 'qwen2.5';
+  if (modelId === 'ollama-llama3') return 'llama3';
+  return modelId.replace(/^ollama-/, '').trim() || 'llama3';
+}
+
 function resolveModel(requested?: string): {
   model: string;
   fallbackUsed: boolean;
@@ -72,11 +84,12 @@ function resolveModel(requested?: string): {
     }
     return { model: req, fallbackUsed: false, requestedModel: req };
   }
+  const ollama = isOllamaModelId(req);
   return {
     model: DEFAULT_GEMINI_MODEL,
-    fallbackUsed: req.startsWith('ollama-') || req !== DEFAULT_GEMINI_MODEL,
-    fallbackReason: req.startsWith('ollama-')
-      ? `Local Ollama offline · fell back to ${DEFAULT_GEMINI_MODEL}.`
+    fallbackUsed: ollama || req !== DEFAULT_GEMINI_MODEL,
+    fallbackReason: ollama
+      ? `Ollama unavailable · fell back to ${DEFAULT_GEMINI_MODEL}.`
       : `Model "${req}" unavailable · using ${DEFAULT_GEMINI_MODEL}.`,
     requestedModel: req,
   };
@@ -422,31 +435,280 @@ function selectRelevantText(text: string, query: string | null, maxChars: number
   return chosen.map((c) => `[PAGE ${c.pageNumber}]\n${c.content}`).join('\n\n');
 }
 
-async function callOllamaIfConfigured(modelId: string, prompt: string, systemInstruction: string): Promise<string | null> {
-  const ollamaBase = process.env.OLLAMA_BASE_URL;
-  if (!ollamaBase || !modelId.startsWith('ollama-')) return null;
-  const ollamaModel = modelId === 'ollama-qwen2' ? 'qwen2.5' : 'llama3';
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 2500);
+interface OllamaConfig {
+  baseUrl: string;
+  source: 'env' | 'custom';
+}
+
+const BLOCKED_METADATA_HOSTS = new Set([
+  '169.254.169.254',
+  'metadata.google.internal',
+  'metadata.goog',
+  '100.100.100.200',
+]);
+
+function validateOllamaUrl(rawUrl: string): string | null {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return null;
+  let parsed: URL;
   try {
-    const res = await fetch(`${ollamaBase.replace(/\/$/, '')}/api/chat`, {
+    parsed = new URL(trimmed);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    return null;
+  }
+  const hostname = parsed.hostname.toLowerCase();
+  if (BLOCKED_METADATA_HOSTS.has(hostname) || hostname.startsWith('169.254.')) {
+    return null;
+  }
+  return parsed.toString().replace(/\/+$/, '');
+}
+
+function resolveOllamaConfig(customBaseUrl?: string): OllamaConfig | null {
+  if (customBaseUrl && customBaseUrl.trim()) {
+    const valid = validateOllamaUrl(customBaseUrl);
+    return valid ? { baseUrl: valid, source: 'custom' } : null;
+  }
+  if (process.env.OLLAMA_BASE_URL && process.env.OLLAMA_BASE_URL.trim()) {
+    const valid = validateOllamaUrl(process.env.OLLAMA_BASE_URL);
+    return valid ? { baseUrl: valid, source: 'env' } : null;
+  }
+  return null;
+}
+
+function buildOllamaHeaders(): Record<string, string> {
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (process.env.OLLAMA_API_KEY && process.env.OLLAMA_API_KEY.trim()) {
+    headers['Authorization'] = `Bearer ${process.env.OLLAMA_API_KEY.trim()}`;
+  }
+  return headers;
+}
+
+interface OllamaTagModel {
+  name?: string;
+  model?: string;
+  size?: number;
+  modified_at?: string;
+  details?: { family?: string; parameter_size?: string };
+}
+
+async function fetchOllamaStatus(customBaseUrl?: string): Promise<{
+  configured: boolean;
+  reachable: boolean;
+  baseUrlSource: 'env' | 'custom' | 'none';
+  models: Array<{ name: string; size?: number; parameterSize?: string; family?: string; modifiedAt?: string }>;
+  error?: string;
+}> {
+  if (customBaseUrl && customBaseUrl.trim() && !validateOllamaUrl(customBaseUrl)) {
+    return {
+      configured: true,
+      reachable: false,
+      baseUrlSource: 'custom',
+      models: [],
+      error: 'Invalid Ollama URL. Use a valid http:// or https:// address.',
+    };
+  }
+  const config = resolveOllamaConfig(customBaseUrl);
+  if (!config) {
+    return {
+      configured: false,
+      reachable: false,
+      baseUrlSource: 'none',
+      models: [],
+      error: 'No Ollama server URL configured. Enter your Ollama URL in Settings or set OLLAMA_BASE_URL on the server.',
+    };
+  }
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 5000);
+  try {
+    const res = await fetch(`${config.baseUrl}/api/tags`, {
+      method: 'GET',
+      headers: buildOllamaHeaders(),
+      signal: controller.signal,
+    });
+    if (!res.ok) {
+      return {
+        configured: true,
+        reachable: false,
+        baseUrlSource: config.source,
+        models: [],
+        error: `Ollama returned HTTP ${res.status}.`,
+      };
+    }
+    const data = (await res.json()) as { models?: OllamaTagModel[] };
+    const models = (data.models || [])
+      .map((m) => ({
+        name: String(m.name || m.model || '').trim(),
+        size: typeof m.size === 'number' ? m.size : undefined,
+        parameterSize: m.details?.parameter_size,
+        family: m.details?.family,
+        modifiedAt: m.modified_at,
+      }))
+      .filter((m) => Boolean(m.name));
+    return {
+      configured: true,
+      reachable: true,
+      baseUrlSource: config.source,
+      models,
+    };
+  } catch (err) {
+    const isAbort = (err as Error)?.name === 'AbortError';
+    return {
+      configured: true,
+      reachable: false,
+      baseUrlSource: config.source,
+      models: [],
+      error: isAbort
+        ? 'Timed out reaching Ollama server (5s).'
+        : 'Unable to reach Ollama server. Ensure Ollama is running and reachable over HTTPS/tunnel if this app runs in the cloud.',
+    };
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+async function callOllamaText(
+  modelId: string,
+  systemInstruction: string,
+  prompt: string,
+  options?: { customBaseUrl?: string; json?: boolean; maxTokens?: number }
+): Promise<{ ok: true; text: string; ollamaModel: string } | { ok: false; reason: string }> {
+  const config = resolveOllamaConfig(options?.customBaseUrl);
+  if (!config) {
+    return { ok: false, reason: `Ollama is not configured · fell back to ${DEFAULT_GEMINI_MODEL}.` };
+  }
+  const ollamaModel = mapOllamaModelName(modelId);
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 30000);
+  try {
+    const payload: Record<string, unknown> = {
+      model: ollamaModel,
+      stream: false,
+      messages: [
+        { role: 'system', content: systemInstruction },
+        { role: 'user', content: prompt },
+      ],
+      options: { num_predict: options?.maxTokens ?? 1400 },
+    };
+    if (options?.json) payload.format = 'json';
+
+    const res = await fetch(`${config.baseUrl}/api/chat`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: buildOllamaHeaders(),
+      signal: controller.signal,
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) {
+      const errText = await res.text().catch(() => '');
+      return {
+        ok: false,
+        reason:
+          res.status === 404
+            ? `Model "${ollamaModel}" not found on Ollama · fell back to ${DEFAULT_GEMINI_MODEL}.`
+            : `Ollama error (HTTP ${res.status})${errText ? '' : ''} · fell back to ${DEFAULT_GEMINI_MODEL}.`,
+      };
+    }
+    const data = (await res.json()) as { message?: { content?: string } };
+    const text = (data?.message?.content || '').trim();
+    if (!text) {
+      return { ok: false, reason: `Ollama returned an empty reply · fell back to ${DEFAULT_GEMINI_MODEL}.` };
+    }
+    return { ok: true, text, ollamaModel };
+  } catch (err) {
+    const isAbort = (err as Error)?.name === 'AbortError';
+    return {
+      ok: false,
+      reason: isAbort
+        ? `Ollama timed out · fell back to ${DEFAULT_GEMINI_MODEL}.`
+        : `Ollama server unreachable · fell back to ${DEFAULT_GEMINI_MODEL}.`,
+    };
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+async function streamOllamaChat(
+  modelId: string,
+  systemInstruction: string,
+  messages: Array<{ role: 'user' | 'assistant'; content: string }>,
+  onDelta: (chunk: string) => void,
+  customBaseUrl?: string
+): Promise<{ ok: true; text: string; ollamaModel: string } | { ok: false; reason: string }> {
+  const config = resolveOllamaConfig(customBaseUrl);
+  if (!config) {
+    return { ok: false, reason: `Ollama is not configured · fell back to ${DEFAULT_GEMINI_MODEL}.` };
+  }
+  const ollamaModel = mapOllamaModelName(modelId);
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 45000);
+  try {
+    const res = await fetch(`${config.baseUrl}/api/chat`, {
+      method: 'POST',
+      headers: buildOllamaHeaders(),
       signal: controller.signal,
       body: JSON.stringify({
         model: ollamaModel,
-        stream: false,
-        messages: [
-          { role: 'system', content: systemInstruction },
-          { role: 'user', content: prompt },
-        ],
+        stream: true,
+        messages: [{ role: 'system', content: systemInstruction }, ...messages],
+        options: { num_predict: 1200 },
       }),
     });
-    if (!res.ok) return null;
-    const data = (await res.json()) as { message?: { content?: string } };
-    return data?.message?.content || null;
-  } catch {
-    return null;
+    if (!res.ok || !res.body) {
+      return {
+        ok: false,
+        reason:
+          res.status === 404
+            ? `Model "${ollamaModel}" not found on Ollama · fell back to ${DEFAULT_GEMINI_MODEL}.`
+            : `Ollama error (HTTP ${res.status}) · fell back to ${DEFAULT_GEMINI_MODEL}.`,
+      };
+    }
+
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    let totalText = '';
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split('\n');
+      buffer = lines.pop() || '';
+      for (const line of lines) {
+        const trimmed = line.trim();
+        if (!trimmed) continue;
+        try {
+          const parsed = JSON.parse(trimmed) as { message?: { content?: string }; error?: string };
+          if (parsed.error) {
+            if (totalText) return { ok: true, text: totalText, ollamaModel };
+            return { ok: false, reason: `Ollama error: ${parsed.error} · fell back to ${DEFAULT_GEMINI_MODEL}.` };
+          }
+          const piece = parsed.message?.content;
+          if (piece) {
+            totalText += piece;
+            onDelta(piece);
+          }
+        } catch {
+          // ignore malformed partial NDJSON lines
+        }
+      }
+    }
+
+    if (!totalText.trim()) {
+      return { ok: false, reason: `Ollama returned an empty reply · fell back to ${DEFAULT_GEMINI_MODEL}.` };
+    }
+    return { ok: true, text: totalText, ollamaModel };
+  } catch (err) {
+    const isAbort = (err as Error)?.name === 'AbortError';
+    return {
+      ok: false,
+      reason: isAbort
+        ? `Ollama timed out · fell back to ${DEFAULT_GEMINI_MODEL}.`
+        : `Ollama server unreachable · fell back to ${DEFAULT_GEMINI_MODEL}.`,
+    };
   } finally {
     clearTimeout(timeout);
   }
@@ -630,10 +892,28 @@ app.get('/api/health', (_req, res) => {
   res.json({
     ok: true,
     geminiConfigured: Boolean(process.env.GEMINI_API_KEY),
-    ollamaConfigured: Boolean(process.env.OLLAMA_BASE_URL),
+    ollamaConfigured: Boolean(resolveOllamaConfig()),
+    ollamaModelsSupported: true,
     defaultModel: DEFAULT_GEMINI_MODEL,
     models: ['gemini-3.5-flash-lite', 'gemini-helium'],
   });
+});
+
+// 1b. Ollama connectivity check & installed model discovery
+app.get('/api/ollama/status', async (_req, res) => {
+  const status = await fetchOllamaStatus();
+  res.json(status);
+});
+
+app.post('/api/ollama/test', async (req, res) => {
+  const schema = z.object({ ollamaBaseUrl: z.string().max(300).optional() });
+  const parsed = schema.safeParse(req.body || {});
+  if (!parsed.success) {
+    res.status(400).json({ configured: false, reachable: false, baseUrlSource: 'none', models: [], error: 'Invalid Ollama URL payload.' });
+    return;
+  }
+  const status = await fetchOllamaStatus(parsed.data.ollamaBaseUrl);
+  res.json(status);
 });
 
 // 2. Document Upload, Extraction & OCR (PDF, DOCX, XLSX, CSV, TXT, MD, HTML, PNG, JPG)
@@ -894,6 +1174,7 @@ app.post('/api/ai/ocr', upload.single('file'), async (req, res) => {
 const chatSchema = z.object({
   question: z.string().min(1).max(6000),
   model: z.string().optional(),
+  ollamaBaseUrl: z.string().max(300).optional(),
   language: z.enum(['en', 'ta', 'bilingual']).optional(),
   mode: z.enum(['single', 'multi', 'workspace', 'tutor', 'voice']).optional(),
   documents: z.array(z.object({ id: z.string(), title: z.string(), extractedText: z.string() })).max(12),
@@ -908,7 +1189,8 @@ app.post('/api/ai/chat/stream', async (req, res) => {
     return;
   }
 
-  const { question, model: reqModel, language = 'en', mode = 'single', documents, history = [] } = parsed.data;
+  const { question, model: reqModel, ollamaBaseUrl, language = 'en', mode = 'single', documents, history = [] } = parsed.data;
+  const requestedOllama = isOllamaModelId(reqModel);
   const resolved = resolveModel(reqModel);
   let activeModel = resolved.model;
   let fallbackUsed = resolved.fallbackUsed;
@@ -939,19 +1221,44 @@ Mode: ${mode}.`;
     res.write(`data: ${JSON.stringify(payload)}\n\n`);
   };
 
-  sendEvent({ type: 'meta', citations, model: activeModel, fallbackUsed, fallbackReason });
+  if (!requestedOllama) {
+    sendEvent({ type: 'meta', citations, model: activeModel, fallbackUsed, fallbackReason });
+  }
 
   try {
-    // Check optional local Ollama first if user requested Ollama
-    if (reqModel?.startsWith('ollama-')) {
-      const localPrompt = `${contextText ? `DOCUMENT CONTEXT:\n${contextText}\n\n` : ''}USER QUESTION: ${question}`;
-      const localReply = await callOllamaIfConfigured(reqModel, localPrompt, systemInstruction);
-      if (localReply) {
-        sendEvent({ type: 'delta', text: localReply });
-        sendEvent({ type: 'done', tokensUsed: estimateTokens(localReply + contextText), latencyMs: Date.now() - startedAt, model: reqModel, fallbackUsed: false });
+    // Stream directly from Ollama if user selected an Ollama model
+    if (requestedOllama && reqModel) {
+      const ollamaMessages: Array<{ role: 'user' | 'assistant'; content: string }> = [
+        ...history.slice(-4).map((h) => ({ role: h.role, content: h.content.slice(0, 600) })),
+        {
+          role: 'user',
+          content: `${contextText ? `GROUNDED DOCUMENT CONTEXT:\n${contextText}\n\n` : ''}CURRENT QUESTION:\n${question}`,
+        },
+      ];
+      sendEvent({ type: 'meta', citations, model: reqModel, fallbackUsed: false });
+      const ollamaResult = await streamOllamaChat(
+        reqModel,
+        systemInstruction,
+        ollamaMessages,
+        (chunk) => sendEvent({ type: 'delta', text: chunk }),
+        ollamaBaseUrl
+      );
+      if (ollamaResult.ok) {
+        sendEvent({
+          type: 'done',
+          tokensUsed: estimateTokens(ollamaResult.text + contextText + question),
+          latencyMs: Date.now() - startedAt,
+          model: reqModel,
+          fallbackUsed: false,
+          cached: false,
+        });
         res.end();
         return;
       }
+      fallbackUsed = true;
+      fallbackReason = ollamaResult.reason;
+      activeModel = DEFAULT_GEMINI_MODEL;
+      sendEvent({ type: 'meta', citations, model: activeModel, fallbackUsed: true, fallbackReason });
     }
 
     const historyText = history
@@ -1093,13 +1400,14 @@ app.post('/api/ai/summarize', async (req, res) => {
     mode: z.enum(['short', 'detailed', 'executive', 'bullet', 'chapter', 'definitions', 'dates', 'action_items', 'notes', 'outline', 'exam_prep']),
     language: z.enum(['en', 'ta', 'bilingual']).optional(),
     model: z.string().optional(),
+    ollamaBaseUrl: z.string().max(300).optional(),
   });
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: 'Invalid summarization request.' });
     return;
   }
-  const { title, text, mode, language = 'en', model: reqModel } = parsed.data;
+  const { title, text, mode, language = 'en', model: reqModel, ollamaBaseUrl } = parsed.data;
   const resolved = resolveModel(reqModel);
 
   const modePromptMap: Record<string, string> = {
@@ -1120,12 +1428,31 @@ app.post('/api/ai/summarize', async (req, res) => {
     language === 'ta' ? 'Write the entire output in Tamil.' : language === 'bilingual' ? 'Provide the output in English followed by a Tamil summary.' : 'Write in clear English.';
 
   const excerpt = selectRelevantText(text, null, 10000);
+  const sysInstr = `You are DocuMind AI's expert editor and study note architect. Output crisp Markdown grounded strictly in the provided text. ${langRule}`;
+  const userPrompt = `Document Title: ${title}\nTask: ${modePromptMap[mode]}\n\nDocument Excerpt:\n${excerpt}`;
+
+  let ollamaFallbackReason: string | undefined;
+  if (isOllamaModelId(reqModel) && reqModel) {
+    const oRes = await callOllamaText(reqModel, sysInstr, userPrompt, { customBaseUrl: ollamaBaseUrl, maxTokens: 1200 });
+    if (oRes.ok) {
+      res.json({
+        content: oRes.text,
+        model: reqModel,
+        fallbackUsed: false,
+        cached: false,
+        latencyMs: Date.now() - startedAt,
+        tokensEstimated: estimateTokens(excerpt + oRes.text),
+      });
+      return;
+    }
+    ollamaFallbackReason = oRes.reason;
+  }
 
   try {
     const { data: output, cached, model, fallbackUsed, fallbackReason } = await runWithDailyQuotaFallback(
       resolved.model,
-      resolved.fallbackUsed,
-      resolved.fallbackReason,
+      Boolean(ollamaFallbackReason) || resolved.fallbackUsed,
+      ollamaFallbackReason || resolved.fallbackReason,
       '/api/ai/summarize',
       (activeModel) => {
         const cacheKey = makeCacheKey('summarize', { title, excerpt, mode, language, model: activeModel });
@@ -1135,8 +1462,8 @@ app.post('/api/ai/summarize', async (req, res) => {
               ai.interactions.create(
                 {
                   model: activeModel,
-                  system_instruction: `You are DocuMind AI's expert editor and study note architect. Output crisp Markdown grounded strictly in the provided text. ${langRule}`,
-                  input: `Document Title: ${title}\nTask: ${modePromptMap[mode]}\n\nDocument Excerpt:\n${excerpt}`,
+                  system_instruction: sysInstr,
+                  input: userPrompt,
                   generation_config: { thinking_level: 'minimal', max_output_tokens: 1200 },
                   store: false,
                 },
@@ -1173,13 +1500,14 @@ app.post('/api/ai/tutor', async (req, res) => {
     style: z.enum(['explain', 'step_by_step', 'examples', 'study_plan', 'exam_qa']),
     language: z.enum(['en', 'ta', 'bilingual']).optional(),
     model: z.string().optional(),
+    ollamaBaseUrl: z.string().max(300).optional(),
   });
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: 'Invalid tutor request.' });
     return;
   }
-  const { topic, documentText = '', documentTitle = '', level, style, language = 'en', model: reqModel } = parsed.data;
+  const { topic, documentText = '', documentTitle = '', level, style, language = 'en', model: reqModel, ollamaBaseUrl } = parsed.data;
   const resolved = resolveModel(reqModel);
   const styleDesc: Record<string, string> = {
     explain: 'Give a clear conceptual explanation tailored to the student level.',
@@ -1190,12 +1518,31 @@ app.post('/api/ai/tutor', async (req, res) => {
   };
   const langRule = language === 'ta' ? 'Explain in Tamil.' : language === 'bilingual' ? 'Explain bilingually in English and Tamil.' : 'Explain in English.';
   const excerpt = documentText ? selectRelevantText(documentText, topic, 8000) : '';
+  const sysInstr = `You are an encouraging, rigorous AI Tutor inside DocuMind AI. Teaching level: ${level}. ${styleDesc[style]} ${langRule} Ground explanations in the attached document when provided, and end with 2 thoughtful follow-up practice questions.`;
+  const userPrompt = `${excerpt ? `Relevant Document Excerpts (${documentTitle}):\n${excerpt}\n\n` : ''}Topic / Student Request: ${topic}`;
+
+  let ollamaFallbackReason: string | undefined;
+  if (isOllamaModelId(reqModel) && reqModel) {
+    const oRes = await callOllamaText(reqModel, sysInstr, userPrompt, { customBaseUrl: ollamaBaseUrl, maxTokens: 1200 });
+    if (oRes.ok) {
+      res.json({
+        content: oRes.text,
+        model: reqModel,
+        fallbackUsed: false,
+        cached: false,
+        latencyMs: Date.now() - startedAt,
+        tokensEstimated: estimateTokens(oRes.text + topic + excerpt),
+      });
+      return;
+    }
+    ollamaFallbackReason = oRes.reason;
+  }
 
   try {
     const { data: content, cached, model, fallbackUsed, fallbackReason } = await runWithDailyQuotaFallback(
       resolved.model,
-      resolved.fallbackUsed,
-      resolved.fallbackReason,
+      Boolean(ollamaFallbackReason) || resolved.fallbackUsed,
+      ollamaFallbackReason || resolved.fallbackReason,
       '/api/ai/tutor',
       (activeModel) => {
         const cacheKey = makeCacheKey('tutor', { topic: topic.trim(), documentTitle, excerpt, level, style, language, model: activeModel });
@@ -1205,8 +1552,8 @@ app.post('/api/ai/tutor', async (req, res) => {
               ai.interactions.create(
                 {
                   model: activeModel,
-                  system_instruction: `You are an encouraging, rigorous AI Tutor inside DocuMind AI. Teaching level: ${level}. ${styleDesc[style]} ${langRule} Ground explanations in the attached document when provided, and end with 2 thoughtful follow-up practice questions.`,
-                  input: `${excerpt ? `Relevant Document Excerpts (${documentTitle}):\n${excerpt}\n\n` : ''}Topic / Student Request: ${topic}`,
+                  system_instruction: sysInstr,
+                  input: userPrompt,
                   generation_config: { thinking_level: 'minimal', max_output_tokens: 1200 },
                   store: false,
                 },
@@ -1243,21 +1590,51 @@ app.post('/api/ai/quiz', async (req, res) => {
     types: z.array(z.enum(['mcq', 'true_false', 'fill_blank', 'short_answer'])).min(1),
     language: z.enum(['en', 'ta', 'bilingual']).optional(),
     model: z.string().optional(),
+    ollamaBaseUrl: z.string().max(300).optional(),
   });
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: 'Invalid quiz request.' });
     return;
   }
-  const { title, text, difficulty, count, types, language = 'en', model: reqModel } = parsed.data;
+  const { title, text, difficulty, count, types, language = 'en', model: reqModel, ollamaBaseUrl } = parsed.data;
   const resolved = resolveModel(reqModel);
   const excerpt = selectRelevantText(text, null, 9000);
+  const sysInstr = `Generate exactly ${count} grounded quiz questions from the document as JSON {"questions":[{"type":"mcq"|"true_false"|"fill_blank"|"short_answer","question":"...","options":["..."],"correctAnswer":"...","explanation":"..."}]}. Difficulty: ${difficulty}. Allowed types: ${types.join(', ')}. Language: ${language}. For true_false, options must be ["True", "False"]. For mcq, provide 4 distinct options where correctAnswer matches one option verbatim. For fill_blank or short_answer, options must be []. Include a clear explanation for every answer.`;
+  const userPrompt = `Document: ${title}\n\nContent:\n${excerpt}`;
+
+  const normalizeQuestions = (rawText: string | undefined) => {
+    const result = safeJsonParse<{ questions?: Array<{ type: string; question: string; options: string[]; correctAnswer: string; explanation: string }> }>(rawText, { questions: [] });
+    return (result.questions || []).slice(0, count).map((q, idx) => ({
+      id: `q_${idx + 1}`,
+      type: ['mcq', 'true_false', 'fill_blank', 'short_answer'].includes(q.type) ? q.type : 'mcq',
+      question: q.question,
+      options: Array.isArray(q.options) ? q.options : [],
+      correctAnswer: q.correctAnswer,
+      explanation: q.explanation,
+    }));
+  };
+
+  let ollamaFallbackReason: string | undefined;
+  if (isOllamaModelId(reqModel) && reqModel) {
+    const oRes = await callOllamaText(reqModel, sysInstr, userPrompt, { customBaseUrl: ollamaBaseUrl, json: true, maxTokens: 1800 });
+    if (oRes.ok) {
+      const questions = normalizeQuestions(oRes.text);
+      if (questions.length > 0) {
+        res.json({ questions, model: reqModel, fallbackUsed: false, cached: false, latencyMs: Date.now() - startedAt, tokensEstimated: estimateTokens(excerpt) + 600 });
+        return;
+      }
+      ollamaFallbackReason = `Ollama returned invalid quiz JSON · fell back to ${DEFAULT_GEMINI_MODEL}.`;
+    } else {
+      ollamaFallbackReason = oRes.reason;
+    }
+  }
 
   try {
     const { data: questions, cached, model, fallbackUsed, fallbackReason } = await runWithDailyQuotaFallback(
       resolved.model,
-      resolved.fallbackUsed,
-      resolved.fallbackReason,
+      Boolean(ollamaFallbackReason) || resolved.fallbackUsed,
+      ollamaFallbackReason || resolved.fallbackReason,
       '/api/ai/quiz',
       (activeModel) => {
         const cacheKey = makeCacheKey('quiz', { title, excerpt, difficulty, count, types: [...types].sort(), language, model: activeModel });
@@ -1267,8 +1644,8 @@ app.post('/api/ai/quiz', async (req, res) => {
               ai.interactions.create(
                 {
                   model: activeModel,
-                  system_instruction: `Generate exactly ${count} grounded quiz questions from the document. Difficulty: ${difficulty}. Allowed types: ${types.join(', ')}. Language: ${language}. For true_false, options must be ["True", "False"]. For mcq, provide 4 distinct options where correctAnswer matches one option verbatim. For fill_blank or short_answer, options must be []. Include a clear explanation for every answer.`,
-                  input: `Document: ${title}\n\nContent:\n${excerpt}`,
+                  system_instruction: sysInstr,
+                  input: userPrompt,
                   response_format: {
                     type: 'text',
                     mime_type: 'application/json',
@@ -1300,15 +1677,7 @@ app.post('/api/ai/quiz', async (req, res) => {
               ),
             { endpoint: '/api/ai/quiz', model: activeModel }
           );
-          const result = safeJsonParse<{ questions?: Array<{ type: string; question: string; options: string[]; correctAnswer: string; explanation: string }> }>(interaction.output_text, { questions: [] });
-          return (result.questions || []).slice(0, count).map((q, idx) => ({
-            id: `q_${idx + 1}`,
-            type: ['mcq', 'true_false', 'fill_blank', 'short_answer'].includes(q.type) ? q.type : 'mcq',
-            question: q.question,
-            options: Array.isArray(q.options) ? q.options : [],
-            correctAnswer: q.correctAnswer,
-            explanation: q.explanation,
-          }));
+          return normalizeQuestions(interaction.output_text);
         });
       }
     );
@@ -1327,21 +1696,53 @@ app.post('/api/ai/flashcards', async (req, res) => {
     count: z.number().int().min(3).max(25),
     language: z.enum(['en', 'ta', 'bilingual']).optional(),
     model: z.string().optional(),
+    ollamaBaseUrl: z.string().max(300).optional(),
   });
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: 'Invalid flashcard request.' });
     return;
   }
-  const { title, text, count, language = 'en', model: reqModel } = parsed.data;
+  const { title, text, count, language = 'en', model: reqModel, ollamaBaseUrl } = parsed.data;
   const resolved = resolveModel(reqModel);
   const excerpt = selectRelevantText(text, null, 9000);
+  const sysInstr = `Create ${count} high-retention spaced-repetition flashcards grounded in the document as JSON {"cards":[{"front":"...","back":"...","hint":"...","category":"..."}]}. Language: ${language}.`;
+  const userPrompt = `Document: ${title}\n\n${excerpt}`;
+
+  const normalizeCards = (rawText: string | undefined) => {
+    const result = safeJsonParse<{ cards?: Array<{ front: string; back: string; hint: string; category: string }> }>(rawText, { cards: [] });
+    const nowIso = new Date().toISOString();
+    return (result.cards || []).slice(0, count).map((c, idx) => ({
+      id: `card_${idx + 1}`,
+      front: c.front,
+      back: c.back,
+      hint: c.hint,
+      category: c.category,
+      confidence: 0,
+      nextReviewDate: nowIso,
+    }));
+  };
+
+  let ollamaFallbackReason: string | undefined;
+  if (isOllamaModelId(reqModel) && reqModel) {
+    const oRes = await callOllamaText(reqModel, sysInstr, userPrompt, { customBaseUrl: ollamaBaseUrl, json: true, maxTokens: 1500 });
+    if (oRes.ok) {
+      const cards = normalizeCards(oRes.text);
+      if (cards.length > 0) {
+        res.json({ cards, model: reqModel, fallbackUsed: false, cached: false, latencyMs: Date.now() - startedAt, tokensEstimated: estimateTokens(excerpt) + 500 });
+        return;
+      }
+      ollamaFallbackReason = `Ollama returned invalid flashcards JSON · fell back to ${DEFAULT_GEMINI_MODEL}.`;
+    } else {
+      ollamaFallbackReason = oRes.reason;
+    }
+  }
 
   try {
     const { data: cards, cached, model, fallbackUsed, fallbackReason } = await runWithDailyQuotaFallback(
       resolved.model,
-      resolved.fallbackUsed,
-      resolved.fallbackReason,
+      Boolean(ollamaFallbackReason) || resolved.fallbackUsed,
+      ollamaFallbackReason || resolved.fallbackReason,
       '/api/ai/flashcards',
       (activeModel) => {
         const cacheKey = makeCacheKey('flashcards', { title, excerpt, count, language, model: activeModel });
@@ -1351,8 +1752,8 @@ app.post('/api/ai/flashcards', async (req, res) => {
               ai.interactions.create(
                 {
                   model: activeModel,
-                  system_instruction: `Create ${count} high-retention spaced-repetition flashcards grounded in the document. Language: ${language}. Each card has a concise question/term front, accurate answer back, a short memory hint, and a topic category.`,
-                  input: `Document: ${title}\n\n${excerpt}`,
+                  system_instruction: sysInstr,
+                  input: userPrompt,
                   response_format: {
                     type: 'text',
                     mime_type: 'application/json',
@@ -1383,17 +1784,7 @@ app.post('/api/ai/flashcards', async (req, res) => {
               ),
             { endpoint: '/api/ai/flashcards', model: activeModel }
           );
-          const result = safeJsonParse<{ cards?: Array<{ front: string; back: string; hint: string; category: string }> }>(interaction.output_text, { cards: [] });
-          const nowIso = new Date().toISOString();
-          return (result.cards || []).slice(0, count).map((c, idx) => ({
-            id: `card_${idx + 1}`,
-            front: c.front,
-            back: c.back,
-            hint: c.hint,
-            category: c.category,
-            confidence: 0,
-            nextReviewDate: nowIso,
-          }));
+          return normalizeCards(interaction.output_text);
         });
       }
     );
@@ -1410,21 +1801,62 @@ app.post('/api/ai/mindmap', async (req, res) => {
     title: z.string(),
     text: z.string().min(40).max(50000),
     model: z.string().optional(),
+    ollamaBaseUrl: z.string().max(300).optional(),
   });
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: 'Invalid mind map request.' });
     return;
   }
-  const { title, text, model: reqModel } = parsed.data;
+  const { title, text, model: reqModel, ollamaBaseUrl } = parsed.data;
   const resolved = resolveModel(reqModel);
   const excerpt = selectRelevantText(text, null, 10000);
+  const sysInstr = 'Extract a rich knowledge graph and timeline from the document as JSON {"nodes":[{"id":"...","label":"...","type":"root"|"concept"|"person"|"org"|"date"|"metric","description":"...","level":0|1|2}],"edges":[{"source":"...","target":"...","label":"..."}],"timeline":[{"date":"...","title":"...","description":"..."}]}. Include 1 root node (level 0), 4-6 primary concepts/entities (level 1), and 6-12 secondary sub-concepts (level 2).';
+  const userPrompt = `Document: ${title}\n\n${excerpt}`;
+
+  const normalizeGraph = (rawText: string | undefined) => {
+    const parsedOut = safeJsonParse<{
+      nodes?: Array<{ id: string; label: string; type: string; description: string; level: number }>;
+      edges?: Array<{ source: string; target: string; label: string }>;
+      timeline?: Array<{ date: string; title: string; description: string }>;
+    }>(rawText, { nodes: [], edges: [], timeline: [] });
+
+    const nodes = (parsedOut.nodes || []).slice(0, 24).map((n, i) => ({
+      id: n.id || `n_${i}`,
+      label: String(n.label || '').slice(0, 50),
+      type: ['root', 'concept', 'person', 'org', 'date', 'metric'].includes(n.type) ? n.type : 'concept',
+      description: (n.description || '').slice(0, 240),
+      level: Math.min(2, Math.max(0, Number(n.level) || (i === 0 ? 0 : 1))),
+    })).filter((n) => n.label.length > 0);
+    const validIds = new Set(nodes.map((n) => n.id));
+    const edges = (parsedOut.edges || [])
+      .filter((e) => validIds.has(e.source) && validIds.has(e.target))
+      .slice(0, 40)
+      .map((e, i) => ({ id: `e_${i}`, source: e.source, target: e.target, label: (e.label || 'relates to').slice(0, 40) }));
+
+    return { nodes, edges, timeline: (parsedOut.timeline || []).slice(0, 12) };
+  };
+
+  let ollamaFallbackReason: string | undefined;
+  if (isOllamaModelId(reqModel) && reqModel) {
+    const oRes = await callOllamaText(reqModel, sysInstr, userPrompt, { customBaseUrl: ollamaBaseUrl, json: true, maxTokens: 1800 });
+    if (oRes.ok) {
+      const graph = normalizeGraph(oRes.text);
+      if (graph.nodes.length > 0) {
+        res.json({ ...graph, model: reqModel, fallbackUsed: false, cached: false, latencyMs: Date.now() - startedAt, tokensEstimated: estimateTokens(excerpt) + 800 });
+        return;
+      }
+      ollamaFallbackReason = `Ollama returned invalid mind map JSON · fell back to ${DEFAULT_GEMINI_MODEL}.`;
+    } else {
+      ollamaFallbackReason = oRes.reason;
+    }
+  }
 
   try {
     const { data: graph, cached, model, fallbackUsed, fallbackReason } = await runWithDailyQuotaFallback(
       resolved.model,
-      resolved.fallbackUsed,
-      resolved.fallbackReason,
+      Boolean(ollamaFallbackReason) || resolved.fallbackUsed,
+      ollamaFallbackReason || resolved.fallbackReason,
       '/api/ai/mindmap',
       (activeModel) => {
         const cacheKey = makeCacheKey('mindmap', { title, excerpt, model: activeModel });
@@ -1434,8 +1866,8 @@ app.post('/api/ai/mindmap', async (req, res) => {
               ai.interactions.create(
                 {
                   model: activeModel,
-                  system_instruction: 'Extract a rich knowledge graph and timeline from the document. Include 1 root node (level 0), 4-6 primary concepts/entities (level 1), and 6-12 secondary sub-concepts, people, organizations, dates, or metrics (level 2). Connect them with labeled relationship edges. Include up to 8 timeline/milestone events if present.',
-                  input: `Document: ${title}\n\n${excerpt}`,
+                  system_instruction: sysInstr,
+                  input: userPrompt,
                   response_format: {
                     type: 'text',
                     mime_type: 'application/json',
@@ -1491,26 +1923,7 @@ app.post('/api/ai/mindmap', async (req, res) => {
               ),
             { endpoint: '/api/ai/mindmap', model: activeModel }
           );
-          const parsedOut = safeJsonParse<{
-            nodes?: Array<{ id: string; label: string; type: string; description: string; level: number }>;
-            edges?: Array<{ source: string; target: string; label: string }>;
-            timeline?: Array<{ date: string; title: string; description: string }>;
-          }>(interaction.output_text, { nodes: [], edges: [], timeline: [] });
-
-          const nodes = (parsedOut.nodes || []).slice(0, 24).map((n, i) => ({
-            id: n.id || `n_${i}`,
-            label: n.label.slice(0, 50),
-            type: ['root', 'concept', 'person', 'org', 'date', 'metric'].includes(n.type) ? n.type : 'concept',
-            description: (n.description || '').slice(0, 240),
-            level: Math.min(2, Math.max(0, Number(n.level) || (i === 0 ? 0 : 1))),
-          }));
-          const validIds = new Set(nodes.map((n) => n.id));
-          const edges = (parsedOut.edges || [])
-            .filter((e) => validIds.has(e.source) && validIds.has(e.target))
-            .slice(0, 40)
-            .map((e, i) => ({ id: `e_${i}`, source: e.source, target: e.target, label: (e.label || 'relates to').slice(0, 40) }));
-
-          return { nodes, edges, timeline: (parsedOut.timeline || []).slice(0, 12) };
+          return normalizeGraph(interaction.output_text);
         });
       }
     );
@@ -1538,13 +1951,14 @@ app.post('/api/ai/compare', async (req, res) => {
     docBTitle: z.string(),
     docBText: z.string().min(10).max(50000),
     model: z.string().optional(),
+    ollamaBaseUrl: z.string().max(300).optional(),
   });
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: 'Invalid comparison payload.' });
     return;
   }
-  const { docATitle, docAText, docBTitle, docBText, model: reqModel } = parsed.data;
+  const { docATitle, docAText, docBTitle, docBText, model: reqModel, ollamaBaseUrl } = parsed.data;
   const resolved = resolveModel(reqModel);
 
   // Deterministic Jaccard + sentence diff similarity score
@@ -1564,12 +1978,48 @@ app.post('/api/ai/compare', async (req, res) => {
 
   const excerptA = selectRelevantText(docAText, null, 6000);
   const excerptB = selectRelevantText(docBText, null, 6000);
+  const sysInstr = 'Compare Document A and Document B deeply. Return JSON with "summary" (Markdown executive comparison highlighting similarities, missing content, changed numbers/clauses, and recommendations) and "differences" (array of up to 10 structured items with section, type: "added"|"removed"|"changed", docAText, docBText, impact).';
+  const userPrompt = `DOCUMENT A (${docATitle}):\n${excerptA}\n\n---\n\nDOCUMENT B (${docBTitle}):\n${excerptB}`;
+
+  const normalizeComparison = (rawText: string | undefined) => {
+    const out = safeJsonParse<{ summary?: string; differences?: Array<{ section: string; type: string; docAText: string; docBText: string; impact: string }> }>(rawText, {});
+    return {
+      summary: out.summary || 'Comparison completed.',
+      differences: (out.differences || []).slice(0, 12).map((d) => ({
+        section: d.section,
+        type: ['added', 'removed', 'changed'].includes(d.type) ? d.type : 'changed',
+        docAText: (d.docAText || '').slice(0, 400),
+        docBText: (d.docBText || '').slice(0, 400),
+        impact: (d.impact || '').slice(0, 240),
+      })),
+    };
+  };
+
+  let ollamaFallbackReason: string | undefined;
+  if (isOllamaModelId(reqModel) && reqModel) {
+    const oRes = await callOllamaText(reqModel, sysInstr, userPrompt, { customBaseUrl: ollamaBaseUrl, json: true, maxTokens: 1400 });
+    if (oRes.ok) {
+      const comparison = normalizeComparison(oRes.text);
+      res.json({
+        similarityScore,
+        ...comparison,
+        sentenceDiffs,
+        model: reqModel,
+        fallbackUsed: false,
+        cached: false,
+        latencyMs: Date.now() - startedAt,
+        tokensEstimated: estimateTokens(excerptA + excerptB) + 700,
+      });
+      return;
+    }
+    ollamaFallbackReason = oRes.reason;
+  }
 
   try {
     const { data: comparison, cached, model, fallbackUsed, fallbackReason } = await runWithDailyQuotaFallback(
       resolved.model,
-      resolved.fallbackUsed,
-      resolved.fallbackReason,
+      Boolean(ollamaFallbackReason) || resolved.fallbackUsed,
+      ollamaFallbackReason || resolved.fallbackReason,
       '/api/ai/compare',
       (activeModel) => {
         const cacheKey = makeCacheKey('compare', { docATitle, excerptA, docBTitle, excerptB, model: activeModel });
@@ -1579,8 +2029,8 @@ app.post('/api/ai/compare', async (req, res) => {
               ai.interactions.create(
                 {
                   model: activeModel,
-                  system_instruction: 'Compare Document A and Document B deeply. Return JSON with "summary" (Markdown executive comparison highlighting similarities, missing content, changed numbers/clauses, and recommendations) and "differences" (array of up to 10 structured items with section, type: "added"|"removed"|"changed", docAText, docBText, impact).',
-                  input: `DOCUMENT A (${docATitle}):\n${excerptA}\n\n---\n\nDOCUMENT B (${docBTitle}):\n${excerptB}`,
+                  system_instruction: sysInstr,
+                  input: userPrompt,
                   response_format: {
                     type: 'text',
                     mime_type: 'application/json',
@@ -1613,17 +2063,7 @@ app.post('/api/ai/compare', async (req, res) => {
               ),
             { endpoint: '/api/ai/compare', model: activeModel }
           );
-          const out = safeJsonParse<{ summary?: string; differences?: Array<{ section: string; type: string; docAText: string; docBText: string; impact: string }> }>(interaction.output_text, {});
-          return {
-            summary: out.summary || 'Comparison completed.',
-            differences: (out.differences || []).slice(0, 12).map((d) => ({
-              section: d.section,
-              type: ['added', 'removed', 'changed'].includes(d.type) ? d.type : 'changed',
-              docAText: (d.docAText || '').slice(0, 400),
-              docBText: (d.docBText || '').slice(0, 400),
-              impact: (d.impact || '').slice(0, 240),
-            })),
-          };
+          return normalizeComparison(interaction.output_text);
         });
       }
     );
@@ -1649,21 +2089,34 @@ app.post('/api/ai/translate', async (req, res) => {
     text: z.string().min(1).max(15000),
     targetLanguage: z.enum(['en', 'ta', 'bilingual']),
     model: z.string().optional(),
+    ollamaBaseUrl: z.string().max(300).optional(),
   });
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: 'Invalid translation request.' });
     return;
   }
-  const resolved = resolveModel(parsed.data.model);
+  const reqModel = parsed.data.model;
+  const resolved = resolveModel(reqModel);
   const inputText = parsed.data.text.slice(0, 6000);
+  const target = parsed.data.targetLanguage === 'ta' ? 'Tamil' : parsed.data.targetLanguage === 'en' ? 'English' : 'Bilingual English and Tamil';
+  const sysInstr = `Translate the following text accurately into ${target}. Preserve formatting, technical meaning, and Markdown structure.`;
+
+  let ollamaFallbackReason: string | undefined;
+  if (isOllamaModelId(reqModel) && reqModel) {
+    const oRes = await callOllamaText(reqModel, sysInstr, inputText, { customBaseUrl: parsed.data.ollamaBaseUrl, maxTokens: 2000 });
+    if (oRes.ok) {
+      res.json({ translated: oRes.text, model: reqModel, fallbackUsed: false, cached: false });
+      return;
+    }
+    ollamaFallbackReason = oRes.reason;
+  }
 
   try {
-    const target = parsed.data.targetLanguage === 'ta' ? 'Tamil' : parsed.data.targetLanguage === 'en' ? 'English' : 'Bilingual English and Tamil';
     const { data: translated, cached, model, fallbackUsed, fallbackReason } = await runWithDailyQuotaFallback(
       resolved.model,
-      resolved.fallbackUsed,
-      resolved.fallbackReason,
+      Boolean(ollamaFallbackReason) || resolved.fallbackUsed,
+      ollamaFallbackReason || resolved.fallbackReason,
       '/api/ai/translate',
       (activeModel) => {
         const cacheKey = makeCacheKey('translate', { inputText, targetLanguage: parsed.data.targetLanguage, model: activeModel });
@@ -1673,7 +2126,7 @@ app.post('/api/ai/translate', async (req, res) => {
               ai.interactions.create(
                 {
                   model: activeModel,
-                  system_instruction: `Translate the following text accurately into ${target}. Preserve formatting, technical meaning, and Markdown structure.`,
+                  system_instruction: sysInstr,
                   input: inputText,
                   generation_config: { thinking_level: 'minimal', max_output_tokens: 2000 },
                   store: false,

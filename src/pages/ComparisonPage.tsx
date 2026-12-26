@@ -3,13 +3,16 @@ import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { GitCompare, Loader2, Download, Printer } from 'lucide-react';
 import { useToast } from '../components/Toast';
+import { useAuth } from '../context/AuthContext';
 import { listOwned, listUserDocuments, logUsage, saveComparison } from '../lib/db';
 import { exportAsMarkdown } from '../lib/export';
 import { sampleRepresentativeText } from '../lib/rag';
+import { getOllamaRequestFields } from '../lib/ollama';
 import type { ComparisonRecord, DocumentRecord } from '../types';
 
 export function ComparisonPage() {
   const { showToast } = useToast();
+  const { profile } = useAuth();
   const [docs, setDocs] = useState<DocumentRecord[]>([]);
   const [history, setHistory] = useState<ComparisonRecord[]>([]);
   const [docAId, setDocAId] = useState('');
@@ -54,10 +57,13 @@ export function ComparisonPage() {
           docAText: sampleRepresentativeText(a.extractedText, 6000),
           docBTitle: b.title,
           docBText: sampleRepresentativeText(b.extractedText, 6000),
+          model: profile?.preferredModel || 'gemini-3.5-flash-lite',
+          ...getOllamaRequestFields(),
         }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Comparison failed.');
+      if (data.fallbackUsed && data.fallbackReason) showToast(data.fallbackReason, 'info');
       const saved = await saveComparison({
         docAId: a.id,
         docATitle: a.title,

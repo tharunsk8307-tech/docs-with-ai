@@ -9,6 +9,7 @@ import {
   listUsageRecords,
 } from '../lib/db';
 import { formatTimestamp } from '../lib/export';
+import { getOllamaBaseUrl } from '../lib/ollama';
 import type { Announcement, AuditLog, UsageRecord } from '../types';
 
 export function AdminPage() {
@@ -16,6 +17,7 @@ export function AdminPage() {
   const { showToast } = useToast();
 
   const [health, setHealth] = useState<{ ok: boolean; geminiConfigured: boolean; ollamaConfigured: boolean; models: string[] } | null>(null);
+  const [ollamaInfo, setOllamaInfo] = useState<{ reachable: boolean; count: number } | null>(null);
   const [announcements, setAnnouncements] = useState<Announcement[]>([]);
   const [logs, setLogs] = useState<AuditLog[]>([]);
   const [usage, setUsage] = useState<UsageRecord[]>([]);
@@ -31,6 +33,18 @@ export function AdminPage() {
       .then((r) => r.json())
       .then((d) => setHealth(d))
       .catch(() => setHealth({ ok: false, geminiConfigured: false, ollamaConfigured: false, models: [] }));
+
+    const savedOllamaUrl = getOllamaBaseUrl();
+    fetch('/api/ollama/test', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(savedOllamaUrl ? { ollamaBaseUrl: savedOllamaUrl } : {}),
+    })
+      .then((r) => r.json())
+      .then((d: { reachable?: boolean; models?: unknown[] }) =>
+        setOllamaInfo({ reachable: Boolean(d.reachable), count: Array.isArray(d.models) ? d.models.length : 0 })
+      )
+      .catch(() => setOllamaInfo({ reachable: false, count: 0 }));
 
     Promise.all([
       listAnnouncements(true),
@@ -99,7 +113,12 @@ export function AdminPage() {
             {health?.geminiConfigured ? 'Gemini active' : 'Gemini missing'}
           </div>
           <div className="text-xs text-slate-500">
-            Ollama local: {health?.ollamaConfigured ? 'Configured' : 'Fallback to Gemini'}
+            Ollama:{' '}
+            {ollamaInfo?.reachable
+              ? `Connected (${ollamaInfo.count} model${ollamaInfo.count === 1 ? '' : 's'})`
+              : health?.ollamaConfigured
+                ? 'Configured (offline · fallback to Gemini)'
+                : 'Not configured (fallback to Gemini)'}
           </div>
         </div>
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-1.5">

@@ -2,9 +2,11 @@ import { useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { Network, Loader2, Sparkles, Download, Trash2, Calendar } from 'lucide-react';
 import { useToast } from '../components/Toast';
+import { useAuth } from '../context/AuthContext';
 import { listOwned, listUserDocuments, logUsage, removeOwned, saveMindMap } from '../lib/db';
 import { exportAsJson } from '../lib/export';
 import { sampleRepresentativeText } from '../lib/rag';
+import { getOllamaRequestFields } from '../lib/ollama';
 import type { DocumentRecord, MindMapNode, MindMapRecord } from '../types';
 
 const NODE_COLORS: Record<MindMapNode['type'], string> = {
@@ -19,6 +21,7 @@ const NODE_COLORS: Record<MindMapNode['type'], string> = {
 export function MindMapPage() {
   const [searchParams] = useSearchParams();
   const { showToast } = useToast();
+  const { profile } = useAuth();
 
   const [docs, setDocs] = useState<DocumentRecord[]>([]);
   const [maps, setMaps] = useState<MindMapRecord[]>([]);
@@ -54,10 +57,13 @@ export function MindMapPage() {
         body: JSON.stringify({
           title: docRecord.title,
           text: sampleRepresentativeText(docRecord.extractedText, 10000),
+          model: profile?.preferredModel || 'gemini-3.5-flash-lite',
+          ...getOllamaRequestFields(),
         }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Mind map extraction failed.');
+      if (data.fallbackUsed && data.fallbackReason) showToast(data.fallbackReason, 'info');
       const saved = await saveMindMap({
         documentId: docRecord.id,
         documentTitle: docRecord.title,

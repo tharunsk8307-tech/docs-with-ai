@@ -3,13 +3,16 @@ import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { GraduationCap, Loader2, BookmarkPlus, Download, AlertCircle } from 'lucide-react';
 import { useToast } from '../components/Toast';
+import { useAuth } from '../context/AuthContext';
 import { listUserDocuments, logUsage, saveNote } from '../lib/db';
 import { exportAsMarkdown } from '../lib/export';
 import { extractRelevantExcerpt } from '../lib/rag';
+import { getOllamaRequestFields } from '../lib/ollama';
 import type { DocumentRecord } from '../types';
 
 export function AiTutorPage() {
   const { showToast } = useToast();
+  const { profile } = useAuth();
   const [docs, setDocs] = useState<DocumentRecord[]>([]);
   const [docId, setDocId] = useState('');
   const [topic, setTopic] = useState('');
@@ -50,10 +53,13 @@ export function AiTutorPage() {
           level,
           style,
           language,
+          model: profile?.preferredModel || 'gemini-3.5-flash-lite',
+          ...getOllamaRequestFields(),
         }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Tutor request failed.');
+      if (data.fallbackUsed && data.fallbackReason) showToast(data.fallbackReason, 'info');
       setLesson(data.content);
       if (!data.cached) {
         await logUsage('tutor', data.model || 'gemini-3.5-flash-lite', data.tokensEstimated || 500, data.latencyMs || 800);
