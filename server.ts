@@ -31,21 +31,28 @@ const DEFAULT_GEMINI_MODEL = 'gemini-3.5-flash-lite';
 const ALLOWED_GEMINI_MODELS = new Set(['gemini-3.5-flash-lite', 'gemini-helium']);
 
 // Track models whose daily free-tier quota is exhausted until resetAt (epoch ms)
-// so saved user profiles/conversations referencing them immediately use DEFAULT_GEMINI_MODEL
-// instead of failing every request with a 429 error.
+// or that are temporarily overloaded (503 high demand) so requests immediately use
+// DEFAULT_GEMINI_MODEL instead of failing or stalling on every call.
 const dailyQuotaExhaustedUntil = new Map<string, number>();
+const modelOverloadedUntil = new Map<string, number>();
 
 function markModelDailyExhausted(model: string, retryDelaySeconds: number | null) {
   const waitSec = retryDelaySeconds && retryDelaySeconds > 0 ? retryDelaySeconds : 60 * 60;
   dailyQuotaExhaustedUntil.set(model, Date.now() + waitSec * 1000);
 }
 
-function getModelExhaustedRemainingSec(model: string): number | null {
-  const until = dailyQuotaExhaustedUntil.get(model);
+function markModelOverloaded(model: string, retryDelaySeconds: number | null) {
+  // Clamp temporary overload cooldown between 30s and 3 minutes.
+  const waitSec = Math.min(180, Math.max(30, retryDelaySeconds && retryDelaySeconds > 0 ? retryDelaySeconds : 60));
+  modelOverloadedUntil.set(model, Date.now() + waitSec * 1000);
+}
+
+function getRemainingCooldownSec(map: Map<string, number>, model: string): number | null {
+  const until = map.get(model);
   if (!until) return null;
   const remainingMs = until - Date.now();
   if (remainingMs <= 0) {
-    dailyQuotaExhaustedUntil.delete(model);
+    map.delete(model);
     return null;
   }
   return Math.ceil(remainingMs / 1000);
@@ -60,12 +67,21 @@ function resolveModel(requested?: string): {
   const req = (requested || DEFAULT_GEMINI_MODEL).trim();
   if (ALLOWED_GEMINI_MODELS.has(req)) {
     if (req !== DEFAULT_GEMINI_MODEL) {
-      const remainingSec = getModelExhaustedRemainingSec(req);
-      if (remainingSec !== null) {
+      const exhaustedSec = getRemainingCooldownSec(dailyQuotaExhaustedUntil, req);
+      if (exhaustedSec !== null) {
         return {
           model: DEFAULT_GEMINI_MODEL,
           fallbackUsed: true,
-          fallbackReason: `${req} reached its daily free-tier limit (resets in ~${formatDuration(remainingSec)}). Using ${DEFAULT_GEMINI_MODEL}.`,
+          fallbackReason: `${req} reached its daily free-tier limit (resets in ~${formatDuration(exhaustedSec)}). Using ${DEFAULT_GEMINI_MODEL}.`,
+          requestedModel: req,
+        };
+      }
+      const overloadedSec = getRemainingCooldownSec(modelOverloadedUntil, req);
+      if (overloadedSec !== null) {
+        return {
+          model: DEFAULT_GEMINI_MODEL,
+          fallbackUsed: true,
+          fallbackReason: `${req} is temporarily experiencing high demand. Using ${DEFAULT_GEMINI_MODEL}.`,
           requestedModel: req,
         };
       }
@@ -86,6 +102,7 @@ interface ParsedGeminiError {
   status: number;
   model: string;
   quotaType: QuotaType;
+  overloaded: boolean;
   retryDelaySeconds: number | null;
   retryable: boolean;
   message: string;
@@ -160,11 +177,13 @@ function parseGeminiError(
       ? explicitStatus
       : rawMessage.includes('429') || lower.includes('resource_exhausted') || lower.includes('rate limit')
         ? 429
-        : rawMessage.includes('403') || rawMessage.includes('PERMISSION_DENIED') || rawMessage.includes('API_KEY_INVALID')
-          ? 403
-          : rawMessage.includes('404') || rawMessage.includes('NOT_FOUND')
-            ? 404
-            : 500;
+        : rawMessage.includes('503') || lower.includes('unavailable') || lower.includes('high demand') || lower.includes('overloaded')
+          ? 503
+          : rawMessage.includes('403') || rawMessage.includes('PERMISSION_DENIED') || rawMessage.includes('API_KEY_INVALID')
+            ? 403
+            : rawMessage.includes('404') || rawMessage.includes('NOT_FOUND')
+              ? 404
+              : 500;
 
   const retryDelaySeconds = parseRetryDelaySeconds(errObj?.headers, rawMessage);
 
@@ -187,13 +206,31 @@ function parseGeminiError(
     }
   }
 
-  const retryable = status === 429 && quotaType !== 'daily' && (retryDelaySeconds === null || retryDelaySeconds <= 30);
+  const overloaded =
+    status === 503 ||
+    status === 504 ||
+    lower.includes('high demand') ||
+    lower.includes('overloaded') ||
+    lower.includes('temporarily unavailable');
+
+  if (overloaded && model !== DEFAULT_GEMINI_MODEL) {
+    markModelOverloaded(model, retryDelaySeconds);
+  }
+
+  // Retry only temporary 429s (non-daily) and brief 503 spikes on the default model.
+  // Non-default overloaded models skip retrying and fall back immediately to DEFAULT_GEMINI_MODEL.
+  const retryable =
+    (status === 429 && quotaType !== 'daily' && (retryDelaySeconds === null || retryDelaySeconds <= 30)) ||
+    (overloaded && model === DEFAULT_GEMINI_MODEL);
 
   let message = rawMessage || 'Unexpected AI server error.';
   if (status === 403 || rawMessage.includes('API_KEY_INVALID') || rawMessage.includes('PERMISSION_DENIED')) {
     message = 'Gemini API key is invalid or unauthorized. Check Settings > Secrets.';
   } else if (status === 404) {
     message = `Model "${model}" is not available on your current plan. Switch to ${DEFAULT_GEMINI_MODEL} and try again.`;
+  } else if (overloaded) {
+    const waitText = retryDelaySeconds ? `Wait ~${formatDuration(retryDelaySeconds)}` : 'Wait a few seconds';
+    message = `${model} is temporarily experiencing high demand. ${waitText} and try again.`;
   } else if (status === 429) {
     if (quotaType === 'daily') {
       const waitHint = retryDelaySeconds ? ` (resets in ~${formatDuration(retryDelaySeconds)})` : '';
@@ -220,13 +257,14 @@ function parseGeminiError(
       model,
       status,
       quotaType,
+      overloaded,
       retryDelaySeconds,
       retryable,
       rawMessage: rawMessage.slice(0, 500),
     }));
   }
 
-  return { status, model, quotaType, retryDelaySeconds, retryable, message, rawMessage };
+  return { status, model, quotaType, overloaded, retryDelaySeconds, retryable, message, rawMessage };
 }
 
 class GeminiCallError extends Error {
@@ -257,8 +295,12 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-// Disable SDK internal retries ({ maxRetries: 0 }) so daily 429s fail immediately instead of stalling 33s.
-// Retry only temporary 429 errors at most 2 times with exponential backoff, respecting retry-after.
+function shouldFallbackToDefault(model: string, parsed: ParsedGeminiError): boolean {
+  return model !== DEFAULT_GEMINI_MODEL && (parsed.quotaType === 'daily' || parsed.overloaded);
+}
+
+// Disable SDK internal retries ({ maxRetries: 0 }) so daily 429s and overloaded 503s fail fast.
+// Retry temporary 429s / default-model 503s at most 2 times with exponential backoff.
 async function callGeminiWithRetry<T>(
   operation: () => Promise<T>,
   meta: { endpoint: string; model: string },
@@ -269,20 +311,24 @@ async function callGeminiWithRetry<T>(
     try {
       return await operation();
     } catch (error) {
-      const willFallbackOnDaily =
-        meta.model !== DEFAULT_GEMINI_MODEL &&
-        parseGeminiError(error, meta.model, meta.endpoint, { silent: true }).quotaType === 'daily';
+      const preview = parseGeminiError(error, meta.model, meta.endpoint, { silent: true });
+      const willFallback = shouldFallbackToDefault(meta.model, preview);
       const parsed = parseGeminiError(error, meta.model, meta.endpoint, {
-        silent: willFallbackOnDaily,
+        silent: willFallback,
       });
       if (!parsed.retryable || attempt >= maxTempRetries) {
         throw new GeminiCallError(parsed);
       }
       const expMs = 1500 * Math.pow(2, attempt);
       const jitterMs = Math.floor(Math.random() * 400);
-      const headerMs = parsed.retryDelaySeconds ? parsed.retryDelaySeconds * 1000 : 0;
+      // Cap 503 backoff so users aren't stuck waiting 30s on a single request.
+      const headerMs = parsed.overloaded
+        ? 0
+        : parsed.retryDelaySeconds
+          ? parsed.retryDelaySeconds * 1000
+          : 0;
       const delayMs = Math.min(15000, Math.max(expMs + jitterMs, headerMs));
-      console.warn(`[Gemini Retry] endpoint=${meta.endpoint} model=${meta.model} attempt=${attempt + 1}/${maxTempRetries} waitMs=${delayMs}`);
+      console.warn(`[Gemini Retry] endpoint=${meta.endpoint} model=${meta.model} status=${parsed.status} attempt=${attempt + 1}/${maxTempRetries} waitMs=${delayMs}`);
       await sleep(delayMs);
       attempt += 1;
     }
@@ -290,7 +336,7 @@ async function callGeminiWithRetry<T>(
 }
 
 // Run a non-streaming Gemini call with automatic single fallback to DEFAULT_GEMINI_MODEL
-// when a non-default model hits its daily quota limit.
+// when a non-default model hits its daily quota limit or returns a 503 high-demand error.
 async function runWithDailyQuotaFallback<T>(
   initialModel: string,
   initialFallbackUsed: boolean,
@@ -308,10 +354,11 @@ async function runWithDailyQuotaFallback<T>(
     };
   } catch (error) {
     const parsed = error instanceof GeminiCallError ? error.parsed : parseGeminiError(error, initialModel, endpoint, { silent: true });
-    if (initialModel !== DEFAULT_GEMINI_MODEL && parsed.quotaType === 'daily') {
-      const waitHint = parsed.retryDelaySeconds ? ` (resets in ~${formatDuration(parsed.retryDelaySeconds)})` : '';
-      const reason = `${initialModel} reached its daily free-tier limit${waitHint}. Using ${DEFAULT_GEMINI_MODEL}.`;
-      console.warn(`[Gemini Fallback] endpoint=${endpoint} from=${initialModel} to=${DEFAULT_GEMINI_MODEL} reason=daily_quota`);
+    if (shouldFallbackToDefault(initialModel, parsed)) {
+      const reason = parsed.overloaded
+        ? `${initialModel} is temporarily experiencing high demand. Using ${DEFAULT_GEMINI_MODEL}.`
+        : `${initialModel} reached its daily free-tier limit${parsed.retryDelaySeconds ? ` (resets in ~${formatDuration(parsed.retryDelaySeconds)})` : ''}. Using ${DEFAULT_GEMINI_MODEL}.`;
+      console.warn(`[Gemini Fallback] endpoint=${endpoint} from=${initialModel} to=${DEFAULT_GEMINI_MODEL} reason=${parsed.overloaded ? 'high_demand_503' : 'daily_quota'}`);
       const retryResult = await execute(DEFAULT_GEMINI_MODEL);
       return {
         ...retryResult,
@@ -954,10 +1001,11 @@ Mode: ${mode}.`;
         streamErr instanceof GeminiCallError
           ? streamErr.parsed
           : parseGeminiError(streamErr, activeModel, '/api/ai/chat/stream', { silent: true });
-      if (activeModel !== DEFAULT_GEMINI_MODEL && parsedErr.quotaType === 'daily') {
-        const waitHint = parsedErr.retryDelaySeconds ? ` (resets in ~${formatDuration(parsedErr.retryDelaySeconds)})` : '';
-        fallbackReason = `${activeModel} reached its daily free-tier limit${waitHint}. Using ${DEFAULT_GEMINI_MODEL}.`;
-        console.warn(`[Gemini Fallback] endpoint=/api/ai/chat/stream from=${activeModel} to=${DEFAULT_GEMINI_MODEL} reason=daily_quota`);
+      if (shouldFallbackToDefault(activeModel, parsedErr)) {
+        fallbackReason = parsedErr.overloaded
+          ? `${activeModel} is temporarily experiencing high demand. Using ${DEFAULT_GEMINI_MODEL}.`
+          : `${activeModel} reached its daily free-tier limit${parsedErr.retryDelaySeconds ? ` (resets in ~${formatDuration(parsedErr.retryDelaySeconds)})` : ''}. Using ${DEFAULT_GEMINI_MODEL}.`;
+        console.warn(`[Gemini Fallback] endpoint=/api/ai/chat/stream from=${activeModel} to=${DEFAULT_GEMINI_MODEL} reason=${parsedErr.overloaded ? 'high_demand_503' : 'daily_quota'}`);
         activeModel = DEFAULT_GEMINI_MODEL;
         fallbackUsed = true;
         sendEvent({ type: 'meta', citations, model: activeModel, fallbackUsed, fallbackReason });
