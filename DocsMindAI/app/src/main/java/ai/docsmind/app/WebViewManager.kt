@@ -22,9 +22,6 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
-import androidx.webkit.WebViewCompat
-import androidx.webkit.WebViewFeature
-import org.json.JSONArray
 import org.json.JSONObject
 
 /**
@@ -47,13 +44,6 @@ class WebViewManager(
         .split(",")
         .map { it.trim().lowercase() }
         .filter { it.isNotEmpty() }
-        .toSet()
-
-    // Strict exact HTTPS origin allowlist for the Google Drive token bridge.
-    // Excludes firebaseapp.com auth-handler domains so only our own web app origin receives Drive tokens.
-    private val driveBridgeOrigins: Set<String> = allowedHosts
-        .filterNot { it.endsWith(".firebaseapp.com") || it == "firebaseapp.com" }
-        .map { "https://$it" }
         .toSet()
 
     private var mainFrameFailed = false
@@ -96,7 +86,6 @@ class WebViewManager(
         webView.addJavascriptInterface(NativeAuthBridge(), "DocsMindNativeAuth")
         webView.addJavascriptInterface(NativeDownloadBridge(), "DocsMindDownloads")
         webView.addJavascriptInterface(NativePrintBridge(), "DocsMindPrint")
-        registerDriveMessageBridge()
 
         webView.webChromeClient = webChromeHandler
         webView.webViewClient = createWebViewClient()
@@ -170,9 +159,6 @@ class WebViewManager(
         cancelLoadTimeout()
         flushCookies()
         webView.stopLoading()
-        if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
-            WebViewCompat.removeWebMessageListener(webView, DRIVE_BRIDGE_NAME)
-        }
         webView.removeJavascriptInterface("DocsMindNativeAuth")
         webView.removeJavascriptInterface("DocsMindDownloads")
         webView.removeJavascriptInterface("DocsMindPrint")
@@ -182,122 +168,6 @@ class WebViewManager(
         if (host.isNullOrBlank()) return false
         val normalized = host.lowercase()
         return allowedHosts.contains(normalized)
-    }
-
-    private fun isDriveBridgeOrigin(uri: Uri?): Boolean {
-        if (uri == null) return false
-        if (!uri.scheme.equals("https", ignoreCase = true)) return false
-        val host = uri.host?.lowercase() ?: return false
-        if (uri.port != -1 && uri.port != 443) return false
-        return driveBridgeOrigins.contains("https://$host")
-    }
-
-    /**
-     * Registers a Chromium-enforced WebMessageListener (`window.DocsMindNativeDrive`)
-     * that is ONLY injected into our exact allowlisted HTTPS origins and main frame.
-     * Access tokens are returned solely via the origin-bound `replyProxy`.
-     */
-    private fun registerDriveMessageBridge() {
-        if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
-            Log.w(TAG, "WEB_MESSAGE_LISTENER not supported by this WebView version")
-            return
-        }
-        if (driveBridgeOrigins.isEmpty()) {
-            Log.w(TAG, "No HTTPS origins configured for DocsMindNativeDrive bridge")
-            return
-        }
-
-        WebViewCompat.addWebMessageListener(
-            webView,
-            DRIVE_BRIDGE_NAME,
-            driveBridgeOrigins
-        ) { _, message, sourceOrigin, isMainFrame, replyProxy ->
-            if (!isMainFrame || !isDriveBridgeOrigin(sourceOrigin)) {
-                Log.w(TAG, "Blocked Drive bridge message from untrusted origin/frame")
-                return@addWebMessageListener
-            }
-
-            val raw = message.data ?: return@addWebMessageListener
-            val payload = try {
-                JSONObject(raw)
-            } catch (_: Exception) {
-                return@addWebMessageListener
-            }
-
-            val requestId = payload.optString("requestId", "").take(64)
-            val action = payload.optString("action", "")
-            if (requestId.isBlank() || action.isBlank()) {
-                return@addWebMessageListener
-            }
-
-            val sendReply: (JSONObject) -> Unit = { response ->
-                mainHandler.post {
-                    val currentUri = webView.url?.let { Uri.parse(it) }
-                    if (!isDriveBridgeOrigin(currentUri)) {
-                        Log.w(TAG, "Blocked Drive token reply because origin changed")
-                        return@post
-                    }
-                    response.put("requestId", requestId)
-                    replyProxy.postMessage(response.toString())
-                }
-            }
-
-            mainHandler.post {
-                when (action) {
-                    "authorize" -> {
-                        val forceRefresh = payload.optBoolean("forceRefresh", false)
-                        val accountHint = payload.optString("accountEmail", "").takeIf { it.isNotBlank() }
-                        googleAuthManager.authorizeGoogleDrive(
-                            forceRefresh = forceRefresh,
-                            accountEmailHint = accountHint
-                        ) { result ->
-                            val reply = JSONObject()
-                            if (result.accessToken != null) {
-                                reply.put("ok", true)
-                                reply.put("accessToken", result.accessToken)
-                                val scopesArray = JSONArray()
-                                result.grantedScopes.forEach { scopesArray.put(it) }
-                                reply.put("grantedScopes", scopesArray)
-                            } else {
-                                reply.put("ok", false)
-                                reply.put("errorCode", result.errorCode ?: "drive/unknown-error")
-                                reply.put(
-                                    "errorMessage",
-                                    result.errorMessage ?: "Unable to connect to Google Drive."
-                                )
-                            }
-                            sendReply(reply)
-                        }
-                    }
-
-                    "disconnect" -> {
-                        googleAuthManager.disconnectGoogleDrive { ok, errorMessage ->
-                            val reply = JSONObject().put("ok", ok)
-                            if (errorMessage != null) {
-                                reply.put("errorMessage", errorMessage)
-                            }
-                            sendReply(reply)
-                        }
-                    }
-
-                    "getScopes" -> {
-                        val scopesArray = JSONArray()
-                        scopesArray.put(GoogleAuthManager.SCOPE_DRIVE_READONLY)
-                        scopesArray.put(GoogleAuthManager.SCOPE_DRIVE_FILE)
-                        sendReply(JSONObject().put("ok", true).put("scopes", scopesArray))
-                    }
-
-                    else -> {
-                        sendReply(
-                            JSONObject()
-                                .put("ok", false)
-                                .put("errorCode", "drive/unknown-action")
-                                .put("errorMessage", "Unsupported Drive bridge action.")
-                        )
-                    }
-                }
-            }
-        }
     }
 
     private fun startLoadTimeout() {
@@ -500,7 +370,6 @@ class WebViewManager(
 
     companion object {
         private const val TAG = "DocsMindWebView"
-        private const val DRIVE_BRIDGE_NAME = "DocsMindNativeDrive"
         private const val LOAD_TIMEOUT_MS = 20_000L
         private const val PRINT_SHIM_JS =
             "(function(){if(window.DocsMindPrint&&!window.__dmPrintPatched){window.__dmPrintPatched=true;window.print=function(){window.DocsMindPrint.printPage();};}})();"

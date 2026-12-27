@@ -23,7 +23,6 @@ import {
   X,
   Upload,
   User,
-  HardDrive,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 
@@ -35,7 +34,6 @@ interface NavGroup {
 const ROUTE_TITLES: Record<string, string> = {
   '/dashboard': 'Dashboard',
   '/documents': 'Documents',
-  '/google-drive': 'Google Drive',
   '/chat': 'AI Chat',
   '/ai-tutor': 'AI Tutor',
   '/quiz-generator': 'Quiz Generator',
@@ -67,7 +65,6 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
       items: [
         { to: '/dashboard', label: 'Dashboard', icon: LayoutDashboard },
         { to: '/documents', label: 'Documents', icon: FileText },
-        { to: '/google-drive', label: 'Google Drive', icon: HardDrive },
         { to: '/chat', label: 'AI Chat', icon: MessageSquare },
       ],
     },

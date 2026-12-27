@@ -10,7 +10,6 @@ const AuthPage = lazy(() => import('./pages/AuthPage').then((m) => ({ default: m
 const DashboardPage = lazy(() => import('./pages/DashboardPage').then((m) => ({ default: m.DashboardPage })));
 const DocumentsPage = lazy(() => import('./pages/DocumentsPage').then((m) => ({ default: m.DocumentsPage })));
 const DocumentDetailPage = lazy(() => import('./pages/DocumentDetailPage').then((m) => ({ default: m.DocumentDetailPage })));
-const GoogleDrivePage = lazy(() => import('./pages/GoogleDrivePage').then((m) => ({ default: m.GoogleDrivePage })));
 const ChatPage = lazy(() => import('./pages/ChatPage').then((m) => ({ default: m.ChatPage })));
 const AiTutorPage = lazy(() => import('./pages/AiTutorPage').then((m) => ({ default: m.AiTutorPage })));
 const QuizPage = lazy(() => import('./pages/QuizPage').then((m) => ({ default: m.QuizPage })));
@@ -55,7 +54,6 @@ function AppRoutes() {
       <Route path="/dashboard" element={<Protected><DashboardPage /></Protected>} />
       <Route path="/documents" element={<Protected><DocumentsPage /></Protected>} />
       <Route path="/documents/:id" element={<Protected><DocumentDetailPage /></Protected>} />
-      <Route path="/google-drive" element={<Protected><GoogleDrivePage /></Protected>} />
       <Route path="/chat" element={<Protected><ChatPage /></Protected>} />
       <Route path="/chat/:id" element={<Protected><ChatPage /></Protected>} />
       <Route path="/ai-tutor" element={<Protected><AiTutorPage /></Protected>} />

@@ -14,7 +14,6 @@ import {
 } from 'firebase/auth';
 import { deleteDoc, doc, getDoc, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
 import { auth, db, googleProvider, handleFirestoreError, OperationType } from '../lib/firebase';
-import { clearDriveAccessToken } from '../lib/googleDrive';
 import { clearDbCache } from '../lib/db';
 import '../lib/nativeBridge';
 import type { PreferredLanguage, ThemeMode, UserProfile } from '../types';
@@ -380,7 +379,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   };
 
   const signOut = async () => {
-    clearDriveAccessToken();
     clearDbCache();
     await firebaseSignOut(auth);
     try {
