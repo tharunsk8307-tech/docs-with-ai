@@ -7,7 +7,6 @@ import { useAuth } from '../context/AuthContext';
 import { listOwned, listUserDocuments, logUsage, saveComparison } from '../lib/db';
 import { exportAsMarkdown } from '../lib/export';
 import { sampleRepresentativeText } from '../lib/rag';
-import { getOllamaRequestFields } from '../lib/ollama';
 import type { ComparisonRecord, DocumentRecord } from '../types';
 
 export function ComparisonPage() {
@@ -58,7 +57,6 @@ export function ComparisonPage() {
           docBTitle: b.title,
           docBText: sampleRepresentativeText(b.extractedText, 6000),
           model: profile?.preferredModel || 'gemini-3.5-flash-lite',
-          ...getOllamaRequestFields(),
         }),
       });
       const data = await res.json();

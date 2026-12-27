@@ -6,7 +6,6 @@ import { useToast } from '../components/Toast';
 import { useAuth } from '../context/AuthContext';
 import { listUserDocuments, logUsage } from '../lib/db';
 import { selectRelevantDocumentExcerpts } from '../lib/rag';
-import { getOllamaRequestFields } from '../lib/ollama';
 import type { DocumentRecord } from '../types';
 
 interface VoiceTurn {
@@ -102,7 +101,6 @@ export function VoiceChatPage() {
         body: JSON.stringify({
           question: q,
           model: activeModel,
-          ...getOllamaRequestFields(),
           language,
           mode: 'voice',
           documents: docRecord

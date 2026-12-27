@@ -29,8 +29,7 @@ import {
 } from '../lib/db';
 import { exportAsMarkdown } from '../lib/export';
 import { selectRelevantDocumentExcerpts } from '../lib/rag';
-import { buildModelOptions, getOllamaRequestFields } from '../lib/ollama';
-import type { ChatMessage, Citation, Conversation, DocumentRecord, PreferredLanguage } from '../types';
+import { AVAILABLE_MODELS, type ChatMessage, type Citation, type Conversation, type DocumentRecord, type PreferredLanguage } from '../types';
 
 const SUGGESTED_PROMPTS = [
   'Summarize the key findings and recommendations with page citations.',
@@ -142,7 +141,11 @@ export function ChatPage() {
   const [activeConv, setActiveConv] = useState<Conversation | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [selectedDocIds, setSelectedDocIds] = useState<string[]>([]);
-  const [model, setModel] = useState(profile?.preferredModel || 'gemini-3.5-flash-lite');
+  const [model, setModel] = useState(
+    profile?.preferredModel && AVAILABLE_MODELS.some((m) => m.id === profile.preferredModel)
+      ? profile.preferredModel
+      : 'gemini-3.5-flash-lite'
+  );
   const [language, setLanguage] = useState<PreferredLanguage>(profile?.preferredLanguage || 'en');
   const [input, setInput] = useState('');
   const [streaming, setStreaming] = useState(false);
@@ -150,30 +153,8 @@ export function ChatPage() {
   const [streamCitations, setStreamCitations] = useState<Citation[]>([]);
   const [fallbackNotice, setFallbackNotice] = useState<string | null>(null);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
-  const [ollamaReady, setOllamaReady] = useState<boolean | null>(null);
-  const modelOptions = useMemo(() => buildModelOptions(), []);
   const abortRef = useRef<AbortController | null>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    let active = true;
-    const savedUrl = getOllamaRequestFields().ollamaBaseUrl;
-    fetch('/api/ollama/test', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(savedUrl ? { ollamaBaseUrl: savedUrl } : {}),
-    })
-      .then((r) => r.json())
-      .then((d: { reachable?: boolean }) => {
-        if (active) setOllamaReady(Boolean(d.reachable));
-      })
-      .catch(() => {
-        if (active) setOllamaReady(false);
-      });
-    return () => {
-      active = false;
-    };
-  }, []);
 
   useEffect(() => {
     let active = true;
@@ -335,7 +316,6 @@ export function ChatPage() {
         body: JSON.stringify({
           question: q,
           model: currentModel,
-          ...getOllamaRequestFields(),
           language: currentLang,
           mode: currentDocs.length > 1 ? 'multi' : 'single',
           documents: selectRelevantDocumentExcerpts(
@@ -585,7 +565,7 @@ export function ChatPage() {
               onChange={(e) => setModel(e.target.value)}
               className="px-2.5 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
             >
-              {modelOptions.map((m) => (
+              {AVAILABLE_MODELS.map((m) => (
                 <option key={m.id} value={m.id}>{m.label}</option>
               ))}
             </select>
@@ -599,33 +579,10 @@ export function ChatPage() {
               <option value="bilingual">Bilingual</option>
             </select>
             {fallbackNotice && (
-              <span className="inline-flex flex-wrap items-center gap-2 text-xs text-amber-600 dark:text-amber-400">
-                <span>{fallbackNotice}</span>
-                {fallbackNotice.toLowerCase().includes('ollama') && (
-                  <button
-                    type="button"
-                    onClick={() => navigate('/settings#ollama')}
-                    className="underline font-medium hover:text-amber-700 dark:hover:text-amber-300"
-                  >
-                    Configure Ollama
-                  </button>
-                )}
+              <span className="text-xs text-amber-600 dark:text-amber-400">
+                {fallbackNotice}
               </span>
             )}
-            {!fallbackNotice &&
-              (model.startsWith('ollama-') || model.startsWith('ollama:')) &&
-              ollamaReady === false && (
-                <span className="inline-flex items-center gap-1.5 text-xs text-amber-600 dark:text-amber-400">
-                  <span>Ollama not connected yet</span>
-                  <button
-                    type="button"
-                    onClick={() => navigate('/settings#ollama')}
-                    className="underline font-medium hover:text-amber-700 dark:hover:text-amber-300"
-                  >
-                    Configure
-                  </button>
-                </span>
-              )}
           </div>
           {messages.length > 0 && (
             <button

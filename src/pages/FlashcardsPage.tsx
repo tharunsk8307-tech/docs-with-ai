@@ -5,7 +5,6 @@ import { useToast } from '../components/Toast';
 import { useAuth } from '../context/AuthContext';
 import { listOwned, listUserDocuments, logUsage, removeOwned, saveFlashcardDeck, updateFlashcardDeck } from '../lib/db';
 import { sampleRepresentativeText } from '../lib/rag';
-import { getOllamaRequestFields } from '../lib/ollama';
 import type { DocumentRecord, FlashcardDeck } from '../types';
 
 export function FlashcardsPage() {
@@ -51,7 +50,6 @@ export function FlashcardsPage() {
           count,
           language,
           model: profile?.preferredModel || 'gemini-3.5-flash-lite',
-          ...getOllamaRequestFields(),
         }),
       });
       const data = await res.json();

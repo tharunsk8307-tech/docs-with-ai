@@ -89,7 +89,7 @@ const FEATURE_DIRECTORY: FeatureGuide[] = [
     route: '/chat',
     category: 'Core',
     summary: 'Streamed Q&A grounded across one or multiple selected documents with clickable page citations.',
-    controls: 'Pick source docs, switch AI model (Gemini or Ollama with fallback), pick language, copy, rate, stop, or export.',
+    controls: 'Pick source docs, switch AI model (Gemini), pick language, copy, rate, stop, or export.',
     icon: MessageSquare,
   },
   {
@@ -184,7 +184,7 @@ const FEATURE_DIRECTORY: FeatureGuide[] = [
     title: 'Admin Portal',
     route: '/admin',
     category: 'Team & Control',
-    summary: 'Administrator console for backend health, Gemini/Ollama provider checks, announcements, and global audit logs.',
+    summary: 'Administrator console for backend health, Gemini provider checks, announcements, and global audit logs.',
     controls: 'Available to verified administrators to broadcast system messages and track token totals.',
     icon: ShieldCheck,
     adminOnly: true,

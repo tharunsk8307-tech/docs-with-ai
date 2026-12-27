@@ -24,7 +24,6 @@ import {
   Network,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
-import { getOllamaRequestFields } from '../lib/ollama';
 import { useToast } from '../components/Toast';
 import { sampleRepresentativeText } from '../lib/rag';
 import {
@@ -150,7 +149,6 @@ export function DocumentDetailPage() {
           mode: summaryMode,
           language: summaryLang,
           model: profile?.preferredModel || 'gemini-3.5-flash-lite',
-          ...getOllamaRequestFields(),
         }),
       });
       const data = await res.json();
@@ -198,7 +196,6 @@ export function DocumentDetailPage() {
           text: currentPage.content.slice(0, 6000),
           targetLanguage: targetLang,
           model: profile?.preferredModel || 'gemini-3.5-flash-lite',
-          ...getOllamaRequestFields(),
         }),
       });
       const data = await res.json();

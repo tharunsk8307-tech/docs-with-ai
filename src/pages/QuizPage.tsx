@@ -6,7 +6,6 @@ import { useAuth } from '../context/AuthContext';
 import { listOwned, listUserDocuments, logUsage, removeOwned, saveQuiz, submitQuizAttempt } from '../lib/db';
 import { exportAsMarkdown, formatTimestamp } from '../lib/export';
 import { sampleRepresentativeText } from '../lib/rag';
-import { getOllamaRequestFields } from '../lib/ollama';
 import type { DocumentRecord, QuizQuestion, QuizRecord } from '../types';
 
 export function QuizPage() {
@@ -63,7 +62,6 @@ export function QuizPage() {
           types,
           language,
           model: profile?.preferredModel || 'gemini-3.5-flash-lite',
-          ...getOllamaRequestFields(),
         }),
       });
       const data = await res.json();

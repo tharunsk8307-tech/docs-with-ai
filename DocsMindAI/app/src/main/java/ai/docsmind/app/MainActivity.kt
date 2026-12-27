@@ -56,6 +56,12 @@ class MainActivity : AppCompatActivity() {
         // Notification permission is optional; downloads continue either way.
     }
 
+    private val driveAuthLauncher = registerForActivityResult(
+        ActivityResultContracts.StartIntentSenderForResult()
+    ) { result ->
+        googleAuthManager.handleDriveAuthActivityResult(result.resultCode, result.data)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         val splashScreen = installSplashScreen()
         super.onCreate(savedInstanceState)
@@ -113,9 +119,12 @@ class MainActivity : AppCompatActivity() {
         }
 
         googleAuthManager = GoogleAuthManager(
-            activityContext = this,
+            activity = this,
             scope = lifecycleScope,
-            webClientId = BuildConfig.GOOGLE_WEB_CLIENT_ID
+            webClientId = BuildConfig.GOOGLE_WEB_CLIENT_ID,
+            launchIntentSender = { request ->
+                driveAuthLauncher.launch(request)
+            }
         ) { idToken, errorMessage ->
             webViewManager.deliverGoogleIdToken(idToken, errorMessage)
         }
@@ -264,6 +273,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        googleAuthManager.cancelPendingDriveAuth()
         fileUploadManager.cancelPending()
         webViewManager.destroy()
         binding.webView.destroy()

@@ -7,7 +7,6 @@ import { useAuth } from '../context/AuthContext';
 import { listOwned, listUserDocuments, logUsage, removeOwned, saveNote, updateNote } from '../lib/db';
 import { exportAsMarkdown, exportAsText, formatTimestamp } from '../lib/export';
 import { sampleRepresentativeText } from '../lib/rag';
-import { getOllamaRequestFields } from '../lib/ollama';
 import type { DocumentRecord, StudyNote } from '../types';
 
 export function NotesPage() {
@@ -55,7 +54,6 @@ export function NotesPage() {
           text: sampleRepresentativeText(d.extractedText, 10000),
           mode: apiMode,
           model: profile?.preferredModel || 'gemini-3.5-flash-lite',
-          ...getOllamaRequestFields(),
         }),
       });
       const data = await res.json();

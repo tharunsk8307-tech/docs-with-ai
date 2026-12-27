@@ -6,7 +6,6 @@ import { useAuth } from '../context/AuthContext';
 import { listOwned, listUserDocuments, logUsage, removeOwned, saveMindMap } from '../lib/db';
 import { exportAsJson } from '../lib/export';
 import { sampleRepresentativeText } from '../lib/rag';
-import { getOllamaRequestFields } from '../lib/ollama';
 import type { DocumentRecord, MindMapNode, MindMapRecord } from '../types';
 
 const NODE_COLORS: Record<MindMapNode['type'], string> = {
@@ -58,7 +57,6 @@ export function MindMapPage() {
           title: docRecord.title,
           text: sampleRepresentativeText(docRecord.extractedText, 10000),
           model: profile?.preferredModel || 'gemini-3.5-flash-lite',
-          ...getOllamaRequestFields(),
         }),
       });
       const data = await res.json();

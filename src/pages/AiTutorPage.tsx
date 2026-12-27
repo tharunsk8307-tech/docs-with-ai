@@ -7,7 +7,6 @@ import { useAuth } from '../context/AuthContext';
 import { listUserDocuments, logUsage, saveNote } from '../lib/db';
 import { exportAsMarkdown } from '../lib/export';
 import { extractRelevantExcerpt } from '../lib/rag';
-import { getOllamaRequestFields } from '../lib/ollama';
 import type { DocumentRecord } from '../types';
 
 export function AiTutorPage() {
@@ -54,7 +53,6 @@ export function AiTutorPage() {
           style,
           language,
           model: profile?.preferredModel || 'gemini-3.5-flash-lite',
-          ...getOllamaRequestFields(),
         }),
       });
       const data = await res.json();

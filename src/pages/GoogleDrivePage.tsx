@@ -21,7 +21,6 @@ import {
   Unplug,
   HardDrive,
   ExternalLink,
-  Copy,
   X,
 } from 'lucide-react';
 import { useToast } from '../components/Toast';
@@ -29,10 +28,10 @@ import { listUserDocuments, logUsage, saveDocumentWithChunks } from '../lib/db';
 import { formatBytes } from '../lib/export';
 import {
   canImportDriveItem,
-  clearDriveAccessToken,
   connectGoogleDrive,
   createDriveFolder,
   deleteOrTrashDriveFile,
+  disconnectGoogleDrive,
   downloadDriveItemAsFile,
   DRIVE_FOLDER_MIME,
   DriveAuthError,
@@ -50,7 +49,7 @@ import {
   type DriveCategory,
   type DriveFileItem,
 } from '../lib/googleDrive';
-import { isAndroidAppWebView } from '../lib/nativeBridge';
+import { hasNativeDriveBridge, isAndroidAppWebView } from '../lib/nativeBridge';
 import type { DocumentRecord } from '../types';
 
 interface FolderCrumb {
@@ -109,6 +108,7 @@ export function GoogleDrivePage() {
   const [authError, setAuthError] = useState<string | null>(null);
   const [authErrorCode, setAuthErrorCode] = useState<string | null>(null);
   const isNativeWebView = isAndroidAppWebView();
+  const canUseNativeDrive = hasNativeDriveBridge();
   const inIframe = isEmbeddedInIframe();
   const currentPageUrl = typeof window !== 'undefined' ? window.location.href : '';
 
@@ -181,23 +181,9 @@ export function GoogleDrivePage() {
     }
   }, [token, currentFolder.id, activeSearch, category, loadFiles]);
 
-  const handleCopyLink = async () => {
-    try {
-      await navigator.clipboard.writeText(currentPageUrl);
-      showToast('Link copied. Open it in Chrome or your browser to connect Google Drive.', 'success');
-    } catch {
-      showToast('Copy this URL from your address bar and open it in your browser.', 'info');
-    }
-  };
-
   const handleConnect = () => {
-    if (isNativeWebView) {
-      setAuthErrorCode('drive/native-webview-unsupported');
-      setAuthError('Open in browser to connect Drive');
-      return;
-    }
-
-    // Call connectGoogleDrive synchronously inside the click gesture (no await before popup).
+    // Synchronously start either the native Android AuthorizationClient bridge
+    // or the browser Google OAuth popup (no await before popup).
     setConnecting(true);
     setAuthError(null);
     setAuthErrorCode(null);
@@ -215,7 +201,7 @@ export function GoogleDrivePage() {
         } else {
           const code = (err as { code?: string })?.code || 'unknown';
           const msg = err instanceof Error ? err.message : 'Unable to connect to Google Drive.';
-          console.error('[GoogleDrive Connect Error]', { code, msg });
+          console.error('[GoogleDrive Connect Error]', { code });
           setAuthErrorCode(code);
           setAuthError(msg);
         }
@@ -225,15 +211,22 @@ export function GoogleDrivePage() {
       });
   };
 
-  const handleDisconnect = () => {
-    clearDriveAccessToken();
-    setToken(null);
-    setFiles([]);
-    setNextPageToken(undefined);
-    setBreadcrumbs([{ id: 'root', name: 'My Drive' }]);
-    setActiveSearch('');
-    setSearchInput('');
-    showToast('Disconnected Google Drive session.', 'info');
+  const handleDisconnect = async () => {
+    setBusyAction(true);
+    try {
+      await disconnectGoogleDrive();
+      setToken(null);
+      setFiles([]);
+      setNextPageToken(undefined);
+      setBreadcrumbs([{ id: 'root', name: 'My Drive' }]);
+      setActiveSearch('');
+      setSearchInput('');
+      setAuthError(null);
+      setAuthErrorCode(null);
+      showToast('Disconnected Google Drive.', 'info');
+    } finally {
+      setBusyAction(false);
+    }
   };
 
   const handleOpenFolder = (folder: DriveFileItem) => {
@@ -457,40 +450,21 @@ export function GoogleDrivePage() {
             </div>
           )}
 
-          {isNativeWebView ? (
-            <div className="space-y-4">
+          {isNativeWebView && !canUseNativeDrive ? (
+            <div className="space-y-3">
               <div
                 role="status"
-                className="p-4 rounded-xl border border-amber-200 dark:border-amber-900 bg-amber-50 dark:bg-amber-950/40 text-sm text-amber-900 dark:text-amber-200 text-left space-y-1.5"
+                className="p-4 rounded-xl border border-amber-200 dark:border-amber-900 bg-amber-50 dark:bg-amber-950/40 text-sm text-amber-900 dark:text-amber-200 text-left space-y-1"
               >
-                <p className="font-semibold">Open in browser to connect Drive</p>
+                <p className="font-semibold">App update required</p>
                 <p className="text-xs leading-relaxed opacity-90">
-                  The Android app WebView cannot open Google OAuth popups and only receives a sign-in ID token, not a Google Drive access token. Open DocsMind AI in Chrome or another mobile browser to connect Google Drive.
+                  Install the latest DocsMind AI Android build to authorize Google Drive natively inside the app.
                 </p>
-              </div>
-              <div className="flex flex-wrap items-center justify-center gap-2.5">
-                <a
-                  href={currentPageUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-medium text-sm transition-colors"
-                >
-                  <ExternalLink className="w-4 h-4" />
-                  <span>Open in browser</span>
-                </a>
-                <button
-                  type="button"
-                  onClick={() => void handleCopyLink()}
-                  className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-lg bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 font-medium text-sm hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors"
-                >
-                  <Copy className="w-4 h-4" />
-                  <span>Copy link</span>
-                </button>
               </div>
             </div>
           ) : (
             <div className="flex flex-col items-center gap-3">
-              {inIframe && (
+              {!isNativeWebView && inIframe && (
                 <div className="w-full p-3 rounded-lg border border-blue-200 dark:border-blue-900 bg-blue-50 dark:bg-blue-950/40 text-xs text-blue-900 dark:text-blue-200 text-left flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                   <span>
                     You are viewing DocsMind AI inside an embedded preview frame, where Google OAuth popups may close early. For the most reliable Drive connection, open this page in a new tab.
@@ -519,10 +493,16 @@ export function GoogleDrivePage() {
                   <path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z" />
                   <path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z" />
                 </svg>
-                <span>{connecting ? 'Connecting...' : 'Sign in with Google'}</span>
+                <span>
+                  {connecting
+                    ? 'Connecting...'
+                    : canUseNativeDrive
+                      ? 'Connect Google Drive'
+                      : 'Sign in with Google'}
+                </span>
               </button>
 
-              {authErrorCode === 'auth/popup-closed-by-user' && inIframe && (
+              {!isNativeWebView && authErrorCode === 'auth/popup-closed-by-user' && inIframe && (
                 <a
                   href={currentPageUrl}
                   target="_blank"
@@ -535,7 +515,9 @@ export function GoogleDrivePage() {
               )}
 
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                Access tokens are kept in memory only and cleared automatically when you sign out.
+                {canUseNativeDrive
+                  ? 'Uses secure Google Play Services authorization inside this app. Tokens stay in memory only and are cleared when you disconnect or sign out.'
+                  : 'Access tokens are kept in memory only and cleared automatically when you sign out.'}
               </p>
             </div>
           )}
@@ -592,8 +574,9 @@ export function GoogleDrivePage() {
           </button>
           <button
             type="button"
-            onClick={handleDisconnect}
-            className="inline-flex items-center gap-2 px-3 py-2 rounded-lg text-sm font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap"
+            onClick={() => void handleDisconnect()}
+            disabled={busyAction}
+            className="inline-flex items-center gap-2 px-3 py-2 rounded-lg text-sm font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap disabled:opacity-60"
             title="Disconnect Google Drive"
           >
             <Unplug className="w-4 h-4" />

@@ -6,18 +6,24 @@ import {
   signInWithPopup,
 } from 'firebase/auth';
 import { auth } from './firebase';
-import { isAndroidAppWebView } from './nativeBridge';
+import {
+  disconnectNativeDrive,
+  hasNativeDriveBridge,
+  isAndroidAppWebView,
+  NATIVE_DRIVE_SCOPES,
+  requestNativeDriveToken,
+} from './nativeBridge';
 
 /**
- * Minimal Google Drive OAuth scope actually used by DocuMind AI:
- * - list/search/filter existing files & folders (GET /drive/v3/files)
- * - download & export files to DocsMind (GET /drive/v3/files/{id}?alt=media | /export)
- * - create folders, upload, rename, trash/delete (POST/PATCH/DELETE /drive/v3/files)
- * Keep in sync with the applet OAuth configuration.
+ * Google Drive OAuth scopes:
+ * - Browser OAuth popup flow keeps the existing Drive scope configuration untouched.
+ * - Android native AuthorizationClient requests drive.readonly + drive.file.
  */
 export const GOOGLE_DRIVE_SCOPES = [
   'https://www.googleapis.com/auth/drive',
 ] as const;
+
+export { NATIVE_DRIVE_SCOPES };
 
 export const DRIVE_FOLDER_MIME = 'application/vnd.google-apps.folder';
 export const GOOGLE_DOC_MIME = 'application/vnd.google-apps.document';
@@ -38,9 +44,15 @@ export interface DriveFileItem {
 }
 
 export class DriveAuthError extends Error {
-  constructor(message = 'Your Google Drive session has expired. Please reconnect Google Drive.') {
+  readonly code: string;
+
+  constructor(
+    message = 'Your Google Drive session has expired. Please reconnect Google Drive.',
+    code = 'drive/auth-expired'
+  ) {
     super(message);
     this.name = 'DriveAuthError';
+    this.code = code;
   }
 }
 
@@ -69,7 +81,7 @@ function getLinkedGoogleEmail(): string | undefined {
   const user = auth.currentUser;
   if (!user) return undefined;
   const googleProviderData = user.providerData.find((p) => p.providerId === 'google.com');
-  return googleProviderData?.email || user.email || undefined;
+  return googleProviderData?.email || undefined;
 }
 
 function mapDriveConnectError(err: unknown): DriveConnectError {
@@ -83,13 +95,13 @@ function mapDriveConnectError(err: unknown): DriveConnectError {
   const inIframe = isEmbeddedInIframe();
   const host = typeof window !== 'undefined' ? window.location.hostname : '';
 
+  // Log only safe error metadata — never log access tokens or credentials.
   console.error('[GoogleDrive Connect Error]', {
     code,
-    rawMessage,
     host,
     inIframe,
     isAndroidWebView: isAndroidAppWebView(),
-    customData: errObj?.customData,
+    hasNativeDriveBridge: hasNativeDriveBridge(),
   });
 
   switch (code) {
@@ -154,9 +166,40 @@ function mapDriveConnectError(err: unknown): DriveConnectError {
         rawMessage
       );
     case 'auth/network-request-failed':
+    case 'drive/network-error':
       return new DriveConnectError(
         code,
-        'Network error while connecting to Google. Check your internet connection and try again.',
+        'Network error while connecting to Google Drive. Check your internet connection and try again.',
+        rawMessage
+      );
+    case 'drive/cancelled':
+      return new DriveConnectError(
+        code,
+        'Google Drive permission request was cancelled. Click "Connect Google Drive" when you are ready.',
+        rawMessage
+      );
+    case 'drive/permission-denied':
+      return new DriveConnectError(
+        code,
+        'Google Drive permission was denied. Please allow access to Google Drive to browse and save files.',
+        rawMessage
+      );
+    case 'drive/developer-error':
+      return new DriveConnectError(
+        code,
+        'Google Drive authorization is not configured properly for this Android build. Verify the package name and SHA-1 certificate in Google Cloud Console.',
+        rawMessage
+      );
+    case 'drive/timeout':
+      return new DriveConnectError(
+        code,
+        'Google Drive authorization timed out. Please try again.',
+        rawMessage
+      );
+    case 'drive/native-update-required':
+      return new DriveConnectError(
+        code,
+        'Please update the DocsMind AI Android app to connect Google Drive directly inside the app.',
         rawMessage
       );
     case 'auth/account-exists-with-different-credential':
@@ -173,8 +216,6 @@ function mapDriveConnectError(err: unknown): DriveConnectError {
           : 'Google OAuth encountered an internal error. Verify your Google Drive API, OAuth consent screen, and authorized domains.',
         rawMessage
       );
-    case 'drive/native-webview-unsupported':
-      return new DriveConnectError(code, 'Open in browser to connect Drive', rawMessage);
     case 'drive/missing-access-token':
       return new DriveConnectError(code, rawMessage, rawMessage);
     default:
@@ -186,8 +227,9 @@ function mapDriveConnectError(err: unknown): DriveConnectError {
   }
 }
 
-// Strictly in-memory OAuth access token cache (never stored in localStorage/sessionStorage).
+// Strictly in-memory OAuth access token cache (never stored in localStorage/sessionStorage or logged).
 let cachedDriveAccessToken: string | null = null;
+let nativeRefreshInFlight: Promise<string> | null = null;
 const tokenListeners = new Set<(token: string | null) => void>();
 
 function setDriveAccessToken(token: string | null) {
@@ -233,20 +275,37 @@ function buildDriveProvider(options: { selectAccount: boolean; loginHint?: strin
 }
 
 /**
- * Prompts the user via Google OAuth popup (must be invoked directly inside a click handler
- * with no await before calling this function) and stores the resulting short-lived OAuth
- * access token strictly in memory.
- *
- * - Inside the Android WebView app (window.DocsMindNativeAuth exists), throws immediately
- *   without opening a popup because popups fail and the native bridge returns only an ID token.
- * - For already signed-in email/password users, links Google or extracts the OAuth token from
- *   the credential error without switching to a different Firebase account.
+ * Connects Google Drive:
+ * - Inside the DocsMind AI Android app with the native Drive bridge, calls Play Services
+ *   AuthorizationClient (drive.readonly + drive.file) via the origin-locked JS bridge.
+ * - In browsers, keeps the synchronous Google OAuth popup flow unchanged.
+ * Tokens are stored strictly in memory and never logged.
  */
-export function connectGoogleDrive(): Promise<string> {
+export function connectGoogleDrive(options?: { forceRefresh?: boolean }): Promise<string> {
   if (isAndroidAppWebView()) {
-    return Promise.reject(
-      new DriveConnectError('drive/native-webview-unsupported', 'Open in browser to connect Drive')
-    );
+    if (!hasNativeDriveBridge()) {
+      return Promise.reject(
+        new DriveConnectError(
+          'drive/native-update-required',
+          'Please update the DocsMind AI Android app to connect Google Drive directly inside the app.'
+        )
+      );
+    }
+
+    const linkedGoogleEmail = getLinkedGoogleEmail();
+    return requestNativeDriveToken({
+      forceRefresh: Boolean(options?.forceRefresh),
+      accountEmail: linkedGoogleEmail,
+    }).then((res) => {
+      if (res.ok && res.accessToken) {
+        setDriveAccessToken(res.accessToken);
+        return res.accessToken;
+      }
+      throw mapDriveConnectError({
+        code: res.errorCode || 'drive/unknown-error',
+        message: res.errorMessage || 'Unable to connect to Google Drive.',
+      });
+    });
   }
 
   const currentUser = auth.currentUser;
@@ -281,9 +340,6 @@ export function connectGoogleDrive(): Promise<string> {
     })
     .catch((err: unknown) => {
       const code = (err as { code?: string })?.code || '';
-      // If an email/password user authorized a Google account that already belongs to another
-      // Firebase user, extract its Drive OAuth access token directly without switching accounts
-      // and without triggering a second popup.
       if (currentUser && !hasGoogleLinked && code === 'auth/credential-already-in-use') {
         try {
           const errorCred = GoogleAuthProvider.credentialFromError(
@@ -304,20 +360,75 @@ export function connectGoogleDrive(): Promise<string> {
     });
 }
 
-async function driveFetch(url: string, token: string, init: RequestInit = {}): Promise<Response> {
+/**
+ * Disconnects Google Drive, clearing the in-memory token and (inside the Android app)
+ * revoking Drive scopes in Google Play Services.
+ */
+export async function disconnectGoogleDrive(): Promise<void> {
+  clearDriveAccessToken();
+  if (hasNativeDriveBridge()) {
+    try {
+      await disconnectNativeDrive();
+    } catch {
+      // In-memory token is already cleared; ignore native teardown errors.
+    }
+  }
+}
+
+async function refreshNativeDriveTokenOnce(): Promise<string> {
+  if (!hasNativeDriveBridge()) {
+    throw new DriveAuthError();
+  }
+  if (!nativeRefreshInFlight) {
+    nativeRefreshInFlight = connectGoogleDrive({ forceRefresh: true }).finally(() => {
+      nativeRefreshInFlight = null;
+    });
+  }
+  try {
+    return await nativeRefreshInFlight;
+  } catch (err) {
+    clearDriveAccessToken();
+    if (err instanceof DriveConnectError) {
+      throw new DriveAuthError(err.message, err.code);
+    }
+    throw new DriveAuthError();
+  }
+}
+
+async function driveFetch(
+  url: string,
+  token: string,
+  init: RequestInit = {},
+  hasRetried = false
+): Promise<Response> {
   const headers = new Headers(init.headers);
   headers.set('Authorization', `Bearer ${token}`);
   const res = await fetch(url, { ...init, headers });
+
   if (res.status === 401) {
+    if (!hasRetried && hasNativeDriveBridge()) {
+      const freshToken = await refreshNativeDriveTokenOnce();
+      return driveFetch(url, freshToken, init, true);
+    }
     clearDriveAccessToken();
     throw new DriveAuthError();
   }
+
   return res;
 }
 
 async function readDriveError(res: Response, fallback: string): Promise<string> {
   try {
-    const data = (await res.json()) as { error?: { message?: string } };
+    const data = (await res.json()) as {
+      error?: {
+        message?: string;
+        errors?: Array<{ reason?: string; message?: string }>;
+      };
+    };
+    const reason = data?.error?.errors?.[0]?.reason || '';
+    if (res.status === 403 && (reason === 'insufficientPermissions' || reason === 'insufficientFilePermissions')) {
+      return 'Permission denied for this file. With DocsMind AI permissions you can view/import all files and edit or delete files created by DocsMind AI.';
+    }
     return data?.error?.message || fallback;
   } catch {
     return fallback;
